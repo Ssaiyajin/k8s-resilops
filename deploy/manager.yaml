@@ -1,0 +1,126 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: resilops-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: resilops-controller
+  namespace: resilops-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: resilops-controller
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch, delete]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: resilops-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: resilops-controller
+subjects:
+  - kind: ServiceAccount
+    name: resilops-controller
+    namespace: resilops-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: resilops-controller-state
+  namespace: resilops-system
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, create, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: resilops-controller-state
+  namespace: resilops-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: resilops-controller-state
+subjects:
+  - kind: ServiceAccount
+    name: resilops-controller
+    namespace: resilops-system
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: resilops-controller
+  namespace: resilops-system
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: resilops-controller
+  template:
+    metadata:
+      labels:
+        app: resilops-controller
+    spec:
+      serviceAccountName: resilops-controller
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: controller
+          image: resilops:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: RESILOPS_RESTART_THRESHOLD
+              value: "3"
+            - name: RESILOPS_COOLDOWN_SECONDS
+              value: "300"
+            - name: RESILOPS_DRY_RUN
+              value: "false"
+            - name: RESILOPS_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - name: health
+              containerPort: 8080
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
