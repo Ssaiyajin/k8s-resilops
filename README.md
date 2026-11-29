@@ -27,6 +27,8 @@ When the controller deletes a pod, it records a Warning Event with the reason `C
 ```
 kubectl get events -A --field-selector reason=CrashLoopHealing
 ```
+The controller runs as a non-root user with a read-only filesystem, no extra Linux capabilities, resource requests and a memory limit, and a liveness probe on `/healthz`.
+
 
 ## Configuration
 

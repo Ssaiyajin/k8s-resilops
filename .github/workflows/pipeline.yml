@@ -103,3 +103,4 @@ jobs:
         run: |
           kubectl get pods -A
           kubectl -n resilops-system logs deployment/resilops-controller --tail=200
+          kubectl -n resilops-system describe pods
