@@ -83,6 +83,22 @@ jobs:
           kubectl get events -A --field-selector reason=CrashLoopHealing
           test "$(kubectl get events -A --field-selector reason=CrashLoopHealing --no-headers | wc -l)" -ge 1
       
+      - name: Check the cooldown survives a controller restart
+        run: |
+          kubectl -n resilops-system get configmap resilops-state -o jsonpath='{.data}'
+          echo
+          test -n "$(kubectl -n resilops-system get configmap resilops-state -o jsonpath='{.data}')"
+          kubectl -n resilops-system rollout restart deployment/resilops-controller
+          kubectl -n resilops-system rollout status deployment/resilops-controller --timeout=120s
+          for i in $(seq 1 36); do
+            kubectl -n resilops-system logs deployment/resilops-controller | grep -q "owner is in cooldown" && break
+            sleep 5
+          done
+          kubectl -n resilops-system logs deployment/resilops-controller | grep "owner is in cooldown"
+          if kubectl -n resilops-system logs deployment/resilops-controller | grep -q "deleted pod"; then
+            echo "The restarted controller deleted a pod during the cooldown"
+            exit 1
+          fi
       
       - name: Check the controller reports a pod stuck on a bad image
         run: |

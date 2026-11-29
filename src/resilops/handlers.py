@@ -17,6 +17,9 @@ RESTART_THRESHOLD = int(os.environ.get("RESILOPS_RESTART_THRESHOLD", "3"))
 COOLDOWN_SECONDS = int(os.environ.get("RESILOPS_COOLDOWN_SECONDS", "300"))
 DRY_RUN = os.environ.get("RESILOPS_DRY_RUN", "false").lower() == "true"
 
+STATE_NAMESPACE = os.environ.get("RESILOPS_NAMESPACE", "resilops-system")
+STATE_NAME = "resilops-state"
+
 # Waiting reasons where deleting the pod cannot help: the replacement fails the same way.
 STUCK_REASONS = {
     "ImagePullBackOff",
@@ -25,8 +28,9 @@ STUCK_REASONS = {
     "CreateContainerConfigError",
 }
 
-_last_action = {}  # owner uid -> time of last delete
+_last_action = {}  # owner uid -> wall-clock time of last delete
 _reported = set()  # pod uids already reported as stuck
+_state_loaded = False
 
 
 @dataclass(frozen=True)
@@ -65,7 +69,7 @@ def owner_uid(meta):
 
 def in_cooldown(uid):
     last = _last_action.get(uid)
-    return last is not None and time.monotonic() - last < COOLDOWN_SECONDS
+    return last is not None and time.time() - last < COOLDOWN_SECONDS
 
 
 def decide(namespace, meta, status):
@@ -93,8 +97,73 @@ def decide(namespace, meta, status):
     return Decision("delete", "", container, restarts)
 
 
+# --- cooldown state, kept in a ConfigMap so it survives controller restarts ---
+
+def parse_state(data):
+    """Turn ConfigMap data (uid -> text) into uid -> float, skipping bad values."""
+    state = {}
+    for uid, raw in (data or {}).items():
+        try:
+            state[uid] = float(raw)
+        except (TypeError, ValueError):
+            continue
+    return state
+
+
+def prune_state(state, now):
+    """Keep only entries whose cooldown has not expired yet."""
+    return {uid: ts for uid, ts in state.items() if now - ts < COOLDOWN_SECONDS}
+
+
+def load_state(api):
+    try:
+        cm = api.read_namespaced_config_map(STATE_NAME, STATE_NAMESPACE)
+    except ApiException as exc:
+        if exc.status == 404:
+            return {}
+        raise
+    return prune_state(parse_state(cm.data), time.time())
+
+
+def save_state(api, state):
+    body = client.V1ConfigMap(
+        metadata=client.V1ObjectMeta(name=STATE_NAME, namespace=STATE_NAMESPACE),
+        data={uid: str(ts) for uid, ts in state.items()},
+    )
+    try:
+        api.replace_namespaced_config_map(STATE_NAME, STATE_NAMESPACE, body)
+    except ApiException as exc:
+        if exc.status != 404:
+            raise
+        api.create_namespaced_config_map(STATE_NAMESPACE, body)
+
+
+def ensure_state_loaded(logger):
+    global _state_loaded
+    if _state_loaded:
+        return
+    _state_loaded = True
+    try:
+        _last_action.update(load_state(client.CoreV1Api()))
+    except Exception as exc:
+        logger.error(f"could not load cooldown state, starting empty: {exc}")
+        return
+    logger.info(f"restored cooldown state for {len(_last_action)} owner(s)")
+
+
+def persist_state(logger):
+    fresh = prune_state(_last_action, time.time())
+    _last_action.clear()
+    _last_action.update(fresh)
+    try:
+        save_state(client.CoreV1Api(), fresh)
+    except Exception as exc:
+        logger.error(f"could not save cooldown state: {exc}")
+
+
 @kopf.on.event("v1", "pods")
 def watch_pods(event, status, meta, name, namespace, body, logger, **_):
+    ensure_state_loaded(logger)
     decision = decide(namespace, meta, status)
     if decision.action == "ignore":
         return
@@ -128,7 +197,8 @@ def watch_pods(event, status, meta, name, namespace, body, logger, **_):
     except ApiException as exc:
         logger.error(f"{msg}: delete failed ({exc.status} {exc.reason})")
         return
-    _last_action[owner_uid(meta)] = time.monotonic()
+    _last_action[owner_uid(meta)] = time.time()
+    persist_state(logger)
     logger.warning(f"{msg}: deleted pod")
     kopf.event(
         body,

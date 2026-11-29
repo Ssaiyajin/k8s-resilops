@@ -37,6 +37,30 @@ subjects:
     name: resilops-controller
     namespace: resilops-system
 ---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: resilops-controller-state
+  namespace: resilops-system
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, create, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: resilops-controller-state
+  namespace: resilops-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: resilops-controller-state
+subjects:
+  - kind: ServiceAccount
+    name: resilops-controller
+    namespace: resilops-system
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -70,6 +94,10 @@ spec:
               value: "300"
             - name: RESILOPS_DRY_RUN
               value: "false"
+            - name: RESILOPS_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
           ports:
             - name: health
               containerPort: 8080

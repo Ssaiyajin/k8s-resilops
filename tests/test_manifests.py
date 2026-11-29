@@ -11,8 +11,15 @@ def load_docs():
 
 def test_manifest_parses():
     kinds = [doc["kind"] for doc in load_docs()]
-    assert kinds == ["Namespace", "ServiceAccount", "ClusterRole", "ClusterRoleBinding", "Deployment"]
-
+    assert kinds == [
+        "Namespace",
+        "ServiceAccount",
+        "ClusterRole",
+        "ClusterRoleBinding",
+        "Role",
+        "RoleBinding",
+        "Deployment",
+    ]
 
 def test_controller_container_is_hardened():
     deployment = next(doc for doc in load_docs() if doc["kind"] == "Deployment")

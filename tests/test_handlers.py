@@ -18,8 +18,7 @@ def clean_state():
 
 
 def fake_clock(monkeypatch, now):
-    monkeypatch.setattr(handlers, "time", SimpleNamespace(monotonic=lambda: now))
-
+    monkeypatch.setattr(handlers, "time", SimpleNamespace(time=lambda: now))
 
 # --- detection ---
 
@@ -138,3 +137,28 @@ def test_decide_reports_stuck_pod_without_owner():
 def test_decide_ignores_stuck_pod_in_system_namespace():
     status = make_status("ImagePullBackOff")
     assert handlers.decide("kube-system", meta_with_owner(), status).action == "ignore"
+
+# --- persisted cooldown state ---
+
+def test_parse_state_reads_timestamps():
+    assert handlers.parse_state({"abc": "1000.5"}) == {"abc": 1000.5}
+
+
+def test_parse_state_skips_bad_values():
+    assert handlers.parse_state({"abc": "oops", "def": "5"}) == {"def": 5.0}
+
+
+def test_parse_state_handles_none():
+    assert handlers.parse_state(None) == {}
+
+
+def test_prune_state_drops_expired_entries():
+    now = 5000.0
+    state = {"old": now - handlers.COOLDOWN_SECONDS - 1, "new": now - 10}
+    assert handlers.prune_state(state, now) == {"new": now - 10}
+
+
+def test_prune_state_keeps_everything_fresh():
+    now = 5000.0
+    state = {"a": now - 1, "b": now - 100}
+    assert handlers.prune_state(state, now) == state

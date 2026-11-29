@@ -92,5 +92,5 @@ The GitHub Actions pipeline has two jobs:
 ## Limitations
 
 - Deleting a pod fixes transient problems such as a stuck process or a bad node. It cannot fix a pod that crashes because of its own command or configuration. The cooldown keeps the controller from deleting such pods in a loop.
-- The cooldown is kept in memory, so it resets when the controller restarts. Run a single replica.
+- The cooldown timestamps are stored in a ConfigMap (`resilops-state` in the controller's namespace), so they survive controller restarts. Run a single replica, because two replicas would not coordinate. The set of pods already reported as stuck is still kept in memory, so a restart can report a pod again.
 - It heals only `CrashLoopBackOff`. Other failures, such as `OOMKilled`, are not handled, and the list of stuck reasons covers only the common image and configuration errors. The set of reported pods is kept in memory, so a controller restart can report a pod again.
