@@ -84,6 +84,20 @@ jobs:
           test "$(kubectl get events -A --field-selector reason=CrashLoopHealing --no-headers | wc -l)" -ge 1
       
       
+      - name: Check the controller reports a pod stuck on a bad image
+        run: |
+          kubectl create deployment badimage --image=busybox:does-not-exist
+          for i in $(seq 1 24); do
+            kubectl get events -A --field-selector reason=PodStuck --no-headers | grep -q . && break
+            sleep 5
+          done
+          kubectl get events -A --field-selector reason=PodStuck
+          test "$(kubectl get events -A --field-selector reason=PodStuck --no-headers | wc -l)" -ge 1
+          POD=$(kubectl get pods -l app=badimage -o jsonpath='{.items[0].metadata.name}')
+          sleep 15
+          kubectl get pod "$POD"
+
+
       - name: Debug output on failure
         if: failure()
         run: |

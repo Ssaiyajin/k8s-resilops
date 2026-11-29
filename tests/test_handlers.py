@@ -114,3 +114,27 @@ def test_decide_skips_when_owner_in_cooldown(monkeypatch):
     d = handlers.decide("default", meta_with_owner(), CRASH)
     assert d.action == "skip"
     assert "cooldown" in d.reason
+
+# --- stuck pods ---
+
+def test_find_stuck_detects_image_pull_backoff():
+    assert handlers.find_stuck(make_status("ImagePullBackOff")) == ("app", "ImagePullBackOff")
+
+
+def test_find_stuck_ignores_crash_loop():
+    assert handlers.find_stuck(make_status("CrashLoopBackOff", 5)) is None
+
+
+def test_decide_reports_stuck_pod():
+    d = handlers.decide("default", meta_with_owner(), make_status("ImagePullBackOff"))
+    assert d.action == "report"
+    assert d.reason == "ImagePullBackOff"
+
+
+def test_decide_reports_stuck_pod_without_owner():
+    assert handlers.decide("default", {}, make_status("ErrImagePull")).action == "report"
+
+
+def test_decide_ignores_stuck_pod_in_system_namespace():
+    status = make_status("ImagePullBackOff")
+    assert handlers.decide("kube-system", meta_with_owner(), status).action == "ignore"

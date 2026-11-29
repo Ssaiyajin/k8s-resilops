@@ -15,6 +15,13 @@ The controller watches pods across the cluster. A pod is deleted only when all o
 
 Pods without an owner are left alone, because deleting them would destroy them for good.
 
+Pods stuck on an image or configuration problem (`ImagePullBackOff`, `ErrImagePull`, `InvalidImageName`, `CreateContainerConfigError`) are never deleted, because the replacement would fail the same way. The controller records a Warning Event with the reason `PodStuck` once per pod:
+
+```
+kubectl get events -A --field-selector reason=PodStuck
+```
+
+
 When the controller deletes a pod, it records a Warning Event with the reason `CrashLoopHealing`:
 
 ```
@@ -84,4 +91,4 @@ The GitHub Actions pipeline has two jobs:
 
 - Deleting a pod fixes transient problems such as a stuck process or a bad node. It cannot fix a pod that crashes because of its own command or configuration. The cooldown keeps the controller from deleting such pods in a loop.
 - The cooldown is kept in memory, so it resets when the controller restarts. Run a single replica.
-- It only acts on `CrashLoopBackOff`. Other failures, such as `ImagePullBackOff` or `OOMKilled`, are not handled.
+- It heals only `CrashLoopBackOff`. Other failures, such as `OOMKilled`, are not handled, and the list of stuck reasons covers only the common image and configuration errors. The set of reported pods is kept in memory, so a controller restart can report a pod again.
