@@ -59,3 +59,10 @@ spec:
         - name: controller
           image: resilops:dev
           imagePullPolicy: IfNotPresent
+          env:
+            - name: RESILOPS_RESTART_THRESHOLD
+              value: "3"
+            - name: RESILOPS_COOLDOWN_SECONDS
+              value: "300"
+            - name: RESILOPS_DRY_RUN
+              value: "false"

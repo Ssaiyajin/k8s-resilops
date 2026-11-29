@@ -1,14 +1,19 @@
-import time
+import os, time
 from dataclasses import dataclass
 
 import kopf
 from kubernetes import client
 from kubernetes.client.rest import ApiException
 
-IGNORED_NAMESPACES = {"kube-system", "local-path-storage"}
-RESTART_THRESHOLD = 3
-COOLDOWN_SECONDS = 300
-DRY_RUN = False
+def _env_set(name, default):
+    raw = os.environ.get(name, default)
+    return {item.strip() for item in raw.split(",") if item.strip()}
+
+
+IGNORED_NAMESPACES = _env_set("RESILOPS_IGNORED_NAMESPACES", "kube-system,local-path-storage")
+RESTART_THRESHOLD = int(os.environ.get("RESILOPS_RESTART_THRESHOLD", "3"))
+COOLDOWN_SECONDS = int(os.environ.get("RESILOPS_COOLDOWN_SECONDS", "300"))
+DRY_RUN = os.environ.get("RESILOPS_DRY_RUN", "false").lower() == "true"
 
 _last_action = {}  # owner uid -> time of last delete
 
