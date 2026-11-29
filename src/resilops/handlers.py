@@ -60,7 +60,7 @@ def decide(namespace, meta, status):
 
 
 @kopf.on.event("v1", "pods")
-def watch_pods(event, status, meta, name, namespace, logger, **_):
+def watch_pods(event, status, meta, name, namespace, body, logger, **_):
     decision = decide(namespace, meta, status)
     if decision.action == "ignore":
         return
@@ -83,3 +83,12 @@ def watch_pods(event, status, meta, name, namespace, logger, **_):
         return
     _last_action[owner_uid(meta)] = time.monotonic()
     logger.warning(f"{msg}: deleted pod")
+    kopf.event(
+        body,
+        type="Warning",
+        reason="CrashLoopHealing",
+        message=(
+            f"Deleted pod after {decision.restarts} restarts of container "
+            f"{decision.container}; its controller will recreate it"
+        ),
+    )

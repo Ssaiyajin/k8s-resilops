@@ -73,7 +73,17 @@ jobs:
           kubectl wait --for=delete pod/"$ORIG_POD" --timeout=60s
           kubectl get pods -l app=crasher
           test "$(kubectl get pods -l app=crasher -o name | wc -l)" -ge 1
-
+      
+      - name: Check the controller recorded an Event
+        run: |
+          for i in $(seq 1 12); do
+            kubectl get events -A --field-selector reason=CrashLoopHealing --no-headers | grep -q . && break
+            sleep 5
+          done
+          kubectl get events -A --field-selector reason=CrashLoopHealing
+          test "$(kubectl get events -A --field-selector reason=CrashLoopHealing --no-headers | wc -l)" -ge 1
+      
+      
       - name: Debug output on failure
         if: failure()
         run: |
