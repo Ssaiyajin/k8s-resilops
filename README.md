@@ -73,6 +73,14 @@ kubectl -n resilops-system rollout status deployment/resilops-controller
 kubectl create deployment crasher --image=busybox:1.36 -- /bin/sh -c "exit 1"
 kubectl -n resilops-system logs deployment/resilops-controller -f
 ```
+To use the published image instead of building it yourself, skip the `docker build` and `kind load` lines, and point the Deployment at the registry image after applying the manifest:
+
+```
+kubectl -n resilops-system set image deployment/resilops-controller controller=ghcr.io/ssaiyajin/k8s-resilops:latest
+```
+
+The pod shows an image error for a few seconds until this runs, because the manifest still names the local `resilops:dev` image that CI uses.
+
 
 After one to two minutes the log shows `deleted pod`, and the Deployment creates a replacement. Clean up with:
 
