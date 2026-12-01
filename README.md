@@ -79,6 +79,10 @@ kubectl -n monitoring port-forward svc/grafana 3000:3000
 
 Open http://localhost:3000 and look for the dashboard "resilops controller". Anyone can view it without logging in. The admin login is the Grafana default (`admin` / `admin`).
 
+![The resilops controller dashboard in Grafana after two heals: two pods healed, no failed deletes, one owner in cooldown, no stuck pods reported](docs/dashboard.png)
+
+The screenshot was taken after the crash-looping example app was healed twice. The stuck pods panel is empty because `examples/bad-image.yaml` was not applied.
+
 This setup is meant for demos and development. Anonymous viewing and the default admin login are fine behind `kubectl port-forward`, but do not expose Grafana to the internet like this. Both Prometheus and Grafana keep their data in an `emptyDir`, so history is lost when their pods restart.
 
 ## Configuration
@@ -103,6 +107,7 @@ tests/test_manifests.py    tests that the manifests and the dashboard agree with
 deploy/manager.yaml        namespace, RBAC, controller Deployment and metrics Service
 deploy/monitoring.yaml     Prometheus, Grafana and the dashboard
 examples/                  a crash-looping app and a bad-image app to test against
+docs/                      dashboard screenshot used in this README
 Dockerfile                 controller image
 .github/workflows/         CI pipeline
 ```
@@ -161,8 +166,8 @@ The GitHub Actions pipeline has four jobs:
 
 1. `test` runs the unit tests.
 2. `e2e` creates a kind cluster, builds and loads the image, deploys the controller, and starts a crash-looping workload. It checks that the controller deletes the pod, that the Deployment replaces it, that the Event is recorded, and that the metrics endpoint shows the heal. It then deploys Prometheus and Grafana, and checks that Prometheus scraped the counter and that Grafana loaded the datasource and the dashboard. Finally it checks that the cooldown survives a controller restart, and that a pod with a bad image is reported but left alone.
-3. `scan` builds the image and scans it with Trivy. The job fails on fixable HIGH or CRITICAL vulnerabilities.
-4. `publish` pushes the controller image to GitHub Container Registry. It runs only on pushes to `main`, after the other three jobs pass.
+3. `scan` runs after `e2e`. It builds the image and scans it with Trivy, and fails on fixable HIGH or CRITICAL vulnerabilities.
+4. `publish` pushes the controller image to GitHub Container Registry, after the other three jobs pass. Pushes to `main` publish the `latest` tag, and pushes to `Dev` publish the `dev` tag. Every push also gets a tag with the commit hash.
 
 ## Limitations
 
@@ -170,7 +175,3 @@ The GitHub Actions pipeline has four jobs:
 - Deleting a pod fixes transient problems such as a stuck process or a bad node. It cannot fix a pod that crashes because of its own command or configuration. The cooldown keeps the controller from deleting such pods in a loop.
 - Run a single replica, because two replicas would not coordinate. The set of pods already reported as stuck is kept in memory, so a restart can report a pod again.
 - The monitoring setup is demo-grade, as described above. The published image is amd64 only.
-
-## License
-
-MIT, see [LICENSE](LICENSE).
