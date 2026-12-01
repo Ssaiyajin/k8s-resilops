@@ -79,9 +79,9 @@ kubectl -n monitoring port-forward svc/grafana 3000:3000
 
 Open http://localhost:3000 and look for the dashboard "resilops controller". Anyone can view it without logging in. The admin login is the Grafana default (`admin` / `admin`).
 
-![The resilops controller dashboard in Grafana after one heal: one pod healed, no failed deletes, one owner in cooldown, no stuck pods reported](docs/dashboard.png)
+![The resilops controller dashboard in Grafana after two heals: two pods healed, no failed deletes, one owner in cooldown, no stuck pods reported](docs/dashboard.png)
 
-The screenshot was taken after the crash-looping example app was healed once. The stuck pods panel is empty because `examples/bad-image.yaml` was not applied.
+The screenshot was taken after the crash-looping example app was healed twice. The stuck pods panel is empty because `examples/bad-image.yaml` was not applied.
 
 This setup is meant for demos and development. Anonymous viewing and the default admin login are fine behind `kubectl port-forward`, but do not expose Grafana to the internet like this. Both Prometheus and Grafana keep their data in an `emptyDir`, so history is lost when their pods restart.
 
