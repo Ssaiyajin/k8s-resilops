@@ -1,6 +1,6 @@
 import time
 from types import SimpleNamespace
-
+from prometheus_client import REGISTRY
 import pytest
 from kubernetes.client.rest import ApiException
 
@@ -256,3 +256,48 @@ def test_watch_honours_cooldown_stored_before_a_restart(monkeypatch, events):
     run_watch()
     assert api.deleted == []
     assert events == []
+
+    # --- metrics ---
+
+def metric(name, labels=None):
+    return REGISTRY.get_sample_value(name, labels or {}) or 0.0
+
+
+def test_healed_counter_counts_a_delete(monkeypatch, events):
+    install(monkeypatch, FakeApi())
+    labels = {"namespace": "default"}
+    before = metric("resilops_pods_healed_total", labels)
+    run_watch()
+    assert metric("resilops_pods_healed_total", labels) == before + 1
+
+
+def test_dry_run_is_not_counted(monkeypatch, events):
+    monkeypatch.setattr(handlers, "DRY_RUN", True)
+    install(monkeypatch, FakeApi())
+    labels = {"namespace": "default"}
+    before = metric("resilops_pods_healed_total", labels)
+    run_watch()
+    assert metric("resilops_pods_healed_total", labels) == before
+
+
+def test_failed_delete_counts_an_error(monkeypatch, events):
+    api = FakeApi(delete_error=ApiException(status=500, reason="boom"))
+    install(monkeypatch, api)
+    before = metric("resilops_delete_errors_total")
+    run_watch()
+    assert metric("resilops_delete_errors_total") == before + 1
+
+
+def test_stuck_pods_are_counted_once(monkeypatch, events):
+    install(monkeypatch, FakeApi())
+    labels = {"reason": "ImagePullBackOff"}
+    before = metric("resilops_pods_stuck_reported_total", labels)
+    run_watch(status=STUCK)
+    run_watch(status=STUCK)
+    assert metric("resilops_pods_stuck_reported_total", labels) == before + 1
+
+
+def test_cooldown_gauge_counts_only_active_owners():
+    handlers._last_action["fresh"] = time.time()
+    handlers._last_action["expired"] = time.time() - handlers.COOLDOWN_SECONDS - 1
+    assert metric("resilops_cooldown_owners") == 1
