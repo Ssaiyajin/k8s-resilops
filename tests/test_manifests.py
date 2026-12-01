@@ -119,3 +119,12 @@ def test_dashboard_queries_real_metrics():
     ]:
         assert metric in exprs
         assert metric.removesuffix("_total") in source
+
+def test_example_workloads_have_the_labels_ci_selects_on():
+    for name in ("crasher", "badimage"):
+        file = "crasher.yaml" if name == "crasher" else "bad-image.yaml"
+        deployment = yaml.safe_load((ROOT / "examples" / file).read_text())
+        assert deployment["kind"] == "Deployment"
+        assert deployment["metadata"]["name"] == name
+        assert deployment["spec"]["selector"]["matchLabels"] == {"app": name}
+        assert deployment["spec"]["template"]["metadata"]["labels"] == {"app": name}

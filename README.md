@@ -1,10 +1,25 @@
 # k8s-resilops
 
+[![CI](https://github.com/Ssaiyajin/k8s-resilops/actions/workflows/pipeline.yml/badge.svg?branch=main)](https://github.com/Ssaiyajin/k8s-resilops/actions/workflows/pipeline.yml)
+
 Kubernetes controller that heals crash-looping pods by deleting them so their owner recreates them, with Prometheus metrics and a Grafana dashboard. Python and kopf, with unit tests that run without a cluster.
 
 ## How it works
 
 Kubernetes announces every change to every pod. The controller listens to those announcements and, for each one, asks a pure function `decide()` what to do. The function only reads the pod's data and never talks to the cluster, so the tests can check every rule without one.
+
+```mermaid
+flowchart LR
+    API[Kubernetes API] -->|pod events| H[watch_pods handler]
+    H --> D{decide}
+    D -->|delete| X[delete pod]
+    D -->|report| E[PodStuck Event]
+    D -->|skip / ignore| L[log reason]
+    X --> C[(ConfigMap: cooldown)]
+    X --> V[CrashLoopHealing Event]
+    H --> M["/metrics on port 8000"]
+    M --> P[Prometheus] --> G[Grafana dashboard]
+```
 
 The verdict is one of four:
 
@@ -87,6 +102,7 @@ tests/test_api.py          tests for the Kubernetes API code and the metrics, us
 tests/test_manifests.py    tests that the manifests and the dashboard agree with each other
 deploy/manager.yaml        namespace, RBAC, controller Deployment and metrics Service
 deploy/monitoring.yaml     Prometheus, Grafana and the dashboard
+examples/                  a crash-looping app and a bad-image app to test against
 Dockerfile                 controller image
 .github/workflows/         CI pipeline
 ```
@@ -108,11 +124,18 @@ docker build -t resilops:dev .
 kind load docker-image resilops:dev --name resilops
 kubectl apply -f deploy/manager.yaml
 kubectl -n resilops-system rollout status deployment/resilops-controller
-kubectl create deployment crasher --image=busybox:1.36 -- /bin/sh -c "exit 1"
+kubectl apply -f examples/crasher.yaml
 kubectl -n resilops-system logs deployment/resilops-controller -f
 ```
 
-After one to two minutes the log shows `deleted pod`, and the Deployment creates a replacement.
+After one to two minutes the log shows `deleted pod`, and the Deployment creates a replacement. To see a pod that is reported but not deleted, apply `examples/bad-image.yaml` and look for the `PodStuck` Event.
+
+To add the metrics dashboard:
+
+```
+kubectl apply -f deploy/monitoring.yaml
+kubectl -n monitoring port-forward svc/grafana 3000:3000
+```
 
 To use the published image instead of building it yourself, skip the `docker build` and `kind load` lines, and point the Deployment at the registry image after applying the manifest:
 
@@ -125,18 +148,21 @@ The pod shows an image error for a few seconds until this runs, because the mani
 Clean up with:
 
 ```
-kubectl delete deployment crasher
+kubectl delete -f examples/crasher.yaml
+kubectl delete -f examples/bad-image.yaml --ignore-not-found
+kubectl delete -f deploy/monitoring.yaml --ignore-not-found
 kubectl delete -f deploy/manager.yaml
 kind delete cluster --name resilops
 ```
 
 ## CI
 
-The GitHub Actions pipeline has three jobs:
+The GitHub Actions pipeline has four jobs:
 
 1. `test` runs the unit tests.
 2. `e2e` creates a kind cluster, builds and loads the image, deploys the controller, and starts a crash-looping workload. It checks that the controller deletes the pod, that the Deployment replaces it, that the Event is recorded, and that the metrics endpoint shows the heal. It then deploys Prometheus and Grafana, and checks that Prometheus scraped the counter and that Grafana loaded the datasource and the dashboard. Finally it checks that the cooldown survives a controller restart, and that a pod with a bad image is reported but left alone.
-3. `publish` pushes the controller image to GitHub Container Registry. It runs only on pushes to `main`, after the other two jobs pass.
+3. `scan` builds the image and scans it with Trivy. The job fails on fixable HIGH or CRITICAL vulnerabilities.
+4. `publish` pushes the controller image to GitHub Container Registry. It runs only on pushes to `main`, after the other three jobs pass.
 
 ## Limitations
 
@@ -144,3 +170,7 @@ The GitHub Actions pipeline has three jobs:
 - Deleting a pod fixes transient problems such as a stuck process or a bad node. It cannot fix a pod that crashes because of its own command or configuration. The cooldown keeps the controller from deleting such pods in a loop.
 - Run a single replica, because two replicas would not coordinate. The set of pods already reported as stuck is kept in memory, so a restart can report a pod again.
 - The monitoring setup is demo-grade, as described above. The published image is amd64 only.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
