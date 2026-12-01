@@ -28,7 +28,7 @@ jobs:
   e2e:
     runs-on: ubuntu-latest
     needs: test
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -88,6 +88,58 @@ jobs:
           kubectl get events -A --field-selector reason=CrashLoopHealing
           test "$(kubectl get events -A --field-selector reason=CrashLoopHealing --no-headers | wc -l)" -ge 1
 
+      - name: Check the controller metrics endpoint
+        run: |
+          kubectl -n resilops-system port-forward deployment/resilops-controller 8000:8000 > /dev/null 2>&1 &
+          PF=$!
+          trap 'kill $PF' EXIT
+          for i in $(seq 1 12); do
+            curl -sf localhost:8000/metrics | grep -q '^resilops_' && break
+            sleep 2
+          done
+          curl -s localhost:8000/metrics | grep '^resilops_'
+          curl -s localhost:8000/metrics | grep -E '^resilops_pods_healed_total\{namespace="default"\} [1-9]'
+
+      - name: Deploy Prometheus and Grafana
+        run: |
+          kubectl apply -f deploy/monitoring.yaml
+          kubectl -n monitoring rollout status deployment/prometheus --timeout=180s
+          kubectl -n monitoring rollout status deployment/grafana --timeout=180s
+
+      - name: Check Prometheus scrapes the controller
+        run: |
+          kubectl -n monitoring port-forward svc/prometheus 9090:9090 > /dev/null 2>&1 &
+          PF=$!
+          trap 'kill $PF' EXIT
+          for i in $(seq 1 24); do
+            if curl -sfG localhost:9090/api/v1/query --data-urlencode 'query=sum(resilops_pods_healed_total)' | jq -e '.data.result[0].value[1] | tonumber >= 1' > /dev/null; then
+              echo "Prometheus has scraped the heal counter"
+              break
+            fi
+            echo "attempt $i: waiting for the first scrape"
+            sleep 5
+          done
+          curl -s localhost:9090/api/v1/targets | jq '.data.activeTargets[] | {job: .labels.job, health: .health}'
+          curl -sfG localhost:9090/api/v1/query --data-urlencode 'query=up{job="resilops-controller"}' | jq -e '.data.result[0].value[1] == "1"'
+          curl -sfG localhost:9090/api/v1/query --data-urlencode 'query=sum(resilops_pods_healed_total)' | jq -e '.data.result[0].value[1] | tonumber >= 1'
+
+      - name: Check Grafana has the datasource and the dashboard
+        run: |
+          kubectl -n monitoring port-forward svc/grafana 3000:3000 > /dev/null 2>&1 &
+          PF=$!
+          trap 'kill $PF' EXIT
+          for i in $(seq 1 24); do
+            if curl -sf localhost:3000/api/health | jq -e '.database == "ok"' > /dev/null \
+              && curl -sf -u admin:admin 'localhost:3000/api/search?query=resilops' | jq -e 'any(.[]; .title == "resilops controller")' > /dev/null; then
+              echo "Grafana is up and the dashboard is loaded"
+              break
+            fi
+            echo "attempt $i: waiting for Grafana"
+            sleep 5
+          done
+          curl -sf -u admin:admin localhost:3000/api/datasources/name/Prometheus | jq -e '.type == "prometheus"'
+          curl -sf -u admin:admin 'localhost:3000/api/search?query=resilops' | jq -e 'any(.[]; .title == "resilops controller")'
+
       - name: Check the cooldown survives a controller restart
         run: |
           kubectl -n resilops-system get configmap resilops-state -o jsonpath='{.data}'
@@ -124,6 +176,8 @@ jobs:
           kubectl get pods -A
           kubectl -n resilops-system logs deployment/resilops-controller --tail=200
           kubectl -n resilops-system describe pods
+          kubectl -n monitoring logs deployment/prometheus --tail=50 || true
+          kubectl -n monitoring logs deployment/grafana --tail=50 || true
 
   publish:
     runs-on: ubuntu-latest

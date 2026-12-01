@@ -1,16 +1,33 @@
+import json
 from pathlib import Path
 
 import yaml
 
-MANIFEST = Path(__file__).parent.parent / "deploy" / "manager.yaml"
+ROOT = Path(__file__).parent.parent
+DEPLOY = ROOT / "deploy"
+HANDLERS = ROOT / "src" / "resilops" / "handlers.py"
 
 
-def load_docs():
-    return [doc for doc in yaml.safe_load_all(MANIFEST.read_text()) if doc]
+def load(name):
+    return [doc for doc in yaml.safe_load_all((DEPLOY / name).read_text()) if doc]
 
 
-def test_manifest_parses():
-    kinds = [doc["kind"] for doc in load_docs()]
+def find(docs, kind, name):
+    return next(d for d in docs if d["kind"] == kind and d["metadata"]["name"] == name)
+
+
+def datasource():
+    config = find(load("monitoring.yaml"), "ConfigMap", "grafana-datasources")
+    return yaml.safe_load(config["data"]["datasource.yaml"])["datasources"][0]
+
+
+def dashboard():
+    config = find(load("monitoring.yaml"), "ConfigMap", "grafana-dashboards")
+    return json.loads(config["data"]["resilops.json"])
+
+
+def test_manager_manifest_parses():
+    kinds = [doc["kind"] for doc in load("manager.yaml")]
     assert kinds == [
         "Namespace",
         "ServiceAccount",
@@ -19,11 +36,86 @@ def test_manifest_parses():
         "Role",
         "RoleBinding",
         "Deployment",
+        "Service",
     ]
 
+
 def test_controller_container_is_hardened():
-    deployment = next(doc for doc in load_docs() if doc["kind"] == "Deployment")
+    deployment = find(load("manager.yaml"), "Deployment", "resilops-controller")
     container = deployment["spec"]["template"]["spec"]["containers"][0]
     security = container["securityContext"]
     assert security["readOnlyRootFilesystem"] is True
     assert security["allowPrivilegeEscalation"] is False
+
+
+def test_metrics_service_points_at_the_metrics_port():
+    docs = load("manager.yaml")
+    deployment = find(docs, "Deployment", "resilops-controller")
+    container = deployment["spec"]["template"]["spec"]["containers"][0]
+    ports = {p["name"]: p["containerPort"] for p in container["ports"]}
+    service = find(docs, "Service", "resilops-controller-metrics")
+    assert ports["metrics"] == 8000
+    assert service["spec"]["selector"] == deployment["spec"]["template"]["metadata"]["labels"]
+    assert service["spec"]["ports"][0]["port"] == 8000
+    assert service["spec"]["ports"][0]["targetPort"] == "metrics"
+
+
+def test_monitoring_manifest_parses():
+    kinds = [doc["kind"] for doc in load("monitoring.yaml")]
+    assert kinds == [
+        "Namespace",
+        "ConfigMap",
+        "Deployment",
+        "Service",
+        "ConfigMap",
+        "ConfigMap",
+        "ConfigMap",
+        "Deployment",
+        "Service",
+    ]
+
+
+def test_prometheus_scrapes_the_controller_service():
+    service = find(load("manager.yaml"), "Service", "resilops-controller-metrics")
+    expected = (
+        f"{service['metadata']['name']}.{service['metadata']['namespace']}"
+        f".svc:{service['spec']['ports'][0]['port']}"
+    )
+    config_map = find(load("monitoring.yaml"), "ConfigMap", "prometheus-config")
+    config = yaml.safe_load(config_map["data"]["prometheus.yml"])
+    targets = [
+        target
+        for job in config["scrape_configs"]
+        for static in job["static_configs"]
+        for target in static["targets"]
+    ]
+    assert expected in targets
+
+
+def test_grafana_datasource_points_at_prometheus():
+    prometheus = find(load("monitoring.yaml"), "Service", "prometheus")
+    port = prometheus["spec"]["ports"][0]["port"]
+    source = datasource()
+    assert source["type"] == "prometheus"
+    assert source["url"] == f"http://prometheus:{port}"
+
+
+def test_dashboard_is_valid_and_uses_the_datasource():
+    uid = datasource()["uid"]
+    panels = dashboard()["panels"]
+    assert panels
+    for panel in panels:
+        assert panel["datasource"]["uid"] == uid
+
+
+def test_dashboard_queries_real_metrics():
+    exprs = " ".join(t["expr"] for p in dashboard()["panels"] for t in p["targets"])
+    source = HANDLERS.read_text()
+    for metric in [
+        "resilops_pods_healed_total",
+        "resilops_delete_errors_total",
+        "resilops_pods_stuck_reported_total",
+        "resilops_cooldown_owners",
+    ]:
+        assert metric in exprs
+        assert metric.removesuffix("_total") in source

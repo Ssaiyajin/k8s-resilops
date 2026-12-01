@@ -101,6 +101,8 @@ spec:
           ports:
             - name: health
               containerPort: 8080
+            - name: metrics
+              containerPort: 8000
           livenessProbe:
             httpGet:
               path: /healthz
@@ -124,3 +126,18 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: resilops-controller-metrics
+  namespace: resilops-system
+  labels:
+    app: resilops-controller
+spec:
+  selector:
+    app: resilops-controller
+  ports:
+    - name: metrics
+      port: 8000
+      targetPort: metrics

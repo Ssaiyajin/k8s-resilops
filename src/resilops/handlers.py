@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import kopf
 from kubernetes import client
 from kubernetes.client.rest import ApiException
+from prometheus_client import Counter, Gauge, start_http_server
 
 
 def _env_set(name, default):
@@ -31,6 +32,27 @@ STUCK_REASONS = {
 _last_action = {}  # owner uid -> wall-clock time of last delete
 _reported = set()  # pod uids already reported as stuck
 _state_loaded = False
+
+# --- metrics ---
+
+HEALED = Counter(
+    "resilops_pods_healed", "Crash-looping pods deleted by the controller", ["namespace"]
+)
+DELETE_ERRORS = Counter("resilops_delete_errors", "Pod deletions that failed with an API error")
+STUCK_REPORTED = Counter(
+    "resilops_pods_stuck_reported",
+    "Pods reported as stuck on an image or config problem",
+    ["reason"],
+)
+COOLDOWN_OWNERS = Gauge("resilops_cooldown_owners", "Owners currently in cooldown")
+COOLDOWN_OWNERS.set_function(
+    lambda: sum(1 for ts in _last_action.values() if time.time() - ts < COOLDOWN_SECONDS)
+)
+
+
+@kopf.on.startup()
+def start_metrics(**_):
+    start_http_server(int(os.environ.get("RESILOPS_METRICS_PORT", "8000")))
 
 
 @dataclass(frozen=True)
@@ -176,6 +198,7 @@ def watch_pods(event, status, meta, name, namespace, body, logger, **_):
         if pod_uid in _reported:
             return
         _reported.add(pod_uid)
+        STUCK_REPORTED.labels(reason=decision.reason).inc()
         message = (
             f"Container {decision.container} is stuck with {decision.reason}; "
             "deleting the pod would not fix this, check the image name, tag or configuration"
@@ -195,9 +218,11 @@ def watch_pods(event, status, meta, name, namespace, body, logger, **_):
     try:
         client.CoreV1Api().delete_namespaced_pod(name, namespace)
     except ApiException as exc:
+        DELETE_ERRORS.inc()
         logger.error(f"{msg}: delete failed ({exc.status} {exc.reason})")
         return
     _last_action[owner_uid(meta)] = time.time()
+    HEALED.labels(namespace=namespace).inc()
     persist_state(logger)
     logger.warning(f"{msg}: deleted pod")
     kopf.event(
