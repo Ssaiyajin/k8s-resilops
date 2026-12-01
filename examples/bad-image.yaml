@@ -1,0 +1,22 @@
+# A workload that points at an image tag that does not exist. The controller
+# should record a PodStuck Event and leave the pod alone, because a new pod
+# would fail the same way.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: badimage
+  labels:
+    app: badimage
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: badimage
+  template:
+    metadata:
+      labels:
+        app: badimage
+    spec:
+      containers:
+        - name: badimage
+          image: busybox:does-not-exist

@@ -1,0 +1,22 @@
+# A workload that crashes on purpose. The controller should delete its pod
+# once it has restarted 3 times, and the Deployment will create a new one.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: crasher
+  labels:
+    app: crasher
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: crasher
+  template:
+    metadata:
+      labels:
+        app: crasher
+    spec:
+      containers:
+        - name: crasher
+          image: busybox:1.36
+          command: ["/bin/sh", "-c", "exit 1"]
