@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/Ssaiyajin/k8s-resilops/actions/workflows/pipeline.yml/badge.svg?branch=main)](https://github.com/Ssaiyajin/k8s-resilops/actions/workflows/pipeline.yml)
 
-Kubernetes controller that watches opted-in pods and restarts their owning Deployment after repeated crash loops. It exposes Prometheus metrics and includes a Grafana dashboard. Python and Kopf, with unit tests that run without a cluster.
+ResilOps is a Kubernetes controller that watches opted-in pods and restarts their owning Deployment after repeated crash loops. It exports Prometheus metrics and includes a Grafana dashboard. Unit tests run without a cluster.
 
 ## How it works
 
-Kubernetes announces every change to every pod. The controller listens to those announcements and, for each one, asks a pure function `decide()` what to do. The function only reads the pod's data and never talks to the cluster, so the tests can check every rule without one.
+For each Pod watch event, the controller evaluates the namespace, opt-in annotations, container state, restart history, and ownership. The `decide()` function applies the restart policy without making Kubernetes API calls; the event handler performs the resulting action and records metrics.
 
 ```mermaid
 flowchart LR
@@ -21,12 +21,14 @@ flowchart LR
     M --> P[Prometheus] --> G[Grafana dashboard]
 ```
 
-The verdict is one of four:
+The policy returns one of four actions:
 
-- **ignore**: nothing to do.
-- **skip**: crash-looping, but not controlled by a Deployment or the Deployment is in cooldown. The reason is logged.
+- **ignore**: the pod is outside the configured scope, is not opted in, or has not met the restart threshold.
+- **skip**: the pod has no valid owning Deployment. The reason is logged.
 - **report**: the pod is stuck on an image or configuration problem. An Event explains it, and the pod is left alone.
 - **restart**: the owning Deployment's pod template is patched, the cooldown is saved in a ConfigMap, and an Event is recorded.
+
+A qualifying restart is deferred while its Deployment is in cooldown.
 
 ## What it does
 
@@ -40,7 +42,7 @@ A Deployment is restarted only when all of these are true:
 - the Deployment has not been restarted in the last 5 minutes (cooldown)
 - the pod is not already terminating
 
-The controller patches `resilops.io/restarted-at` on the Deployment's pod template, triggering a normal Kubernetes rollout. It checks the opt-in annotation on both the pod and Deployment template.
+The controller patches `resilops.io/restarted-at` on the Deployment's pod template, triggering a normal Kubernetes rollout. Both the pod and Deployment template must have the opt-in annotation.
 
 Restart counts are cumulative, not timestamped. On first seeing a pod, the controller records its current count as a baseline and counts subsequent increases; persisted observations survive controller restarts. This avoids treating old restarts as recent, but a pod already crash-looping before its first observation must accrue the configured number of additional observed restarts before it qualifies.
 
@@ -74,9 +76,9 @@ The controller serves Prometheus metrics on port 8000 at `/metrics`. Dry-run act
 
 ## Monitoring
 
-`deploy/monitoring.yaml` deploys Prometheus and Grafana into a `monitoring` namespace. Prometheus scrapes the controller every 15 seconds through the `resilops-controller-metrics` Service. Grafana provisions a Prometheus datasource and the "ResilOps | Recovery Overview" dashboard on startup, with no clicks needed. The dashboard shows controller availability, restart/error/cooldown totals, and recent recovery activity. Both services have namespace-scoped ingress policies; use a CNI plugin that enforces Kubernetes NetworkPolicies.
+`deploy/monitoring.yaml` deploys Prometheus and Grafana into a `monitoring` namespace. Prometheus scrapes the controller every 15 seconds through the `resilops-controller-metrics` Service. Grafana provisions the Prometheus datasource and the "ResilOps | Recovery Overview" dashboard. The dashboard shows controller availability, restart/error/cooldown totals, and recent recovery activity. Both services have namespace-scoped ingress policies; use a CNI plugin that enforces Kubernetes NetworkPolicies.
 
-Metric label series are initialized at zero, and dashboard time-series panels fall back to zero when there have not been any events yet. To generate demo restart and stuck-pod activity:
+Metric label series are initialized at zero, and dashboard time-series panels fall back to zero when there have not been any events yet. The following commands intentionally create unhealthy demo workloads; run them only in a development cluster:
 
 ```
 kubectl apply -f examples\crasher.yaml
@@ -95,9 +97,16 @@ kubectl -n monitoring rollout status deployment/grafana --timeout=120s
 kubectl -n monitoring port-forward svc/grafana 3000:3000
 ```
 
-Open http://localhost:3000 and sign in as `resilops-admin`. The password is supplied through the `grafana-admin` Secret and is never stored in the repository. To retrieve it from the cluster, use `kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.password}' | base64 -d`. Anonymous access is disabled.
+Open http://localhost:3000 and sign in as `resilops-admin`. The password is supplied through the `grafana-admin` Secret and is never stored in the repository. In PowerShell, retrieve it with:
 
-![ResilOps Grafana dashboard after a demo run, showing two deployment restarts, one active cooldown, and no controller errors or stuck-pod reports](docs/dashboard.png)
+```powershell
+$encoded = kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.password}'
+[System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))
+```
+
+On Linux or macOS, use `kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.password}' | base64 -d`. Anonymous access is disabled.
+
+![ResilOps Grafana dashboard showing one deployment restart, one active cooldown, zero controller errors, and one stuck-pod report](docs/dashboard.png)
 
 This setup is intended for demos and development. Both Prometheus and Grafana keep their data in an `emptyDir`, so history is lost when their pods restart. For production, provision durable storage, backups, secret rotation, external TLS/authentication, and alerting. NetworkPolicy enforcement and node access for health probes depend on the cluster's CNI.
 
