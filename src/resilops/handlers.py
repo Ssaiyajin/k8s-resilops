@@ -287,9 +287,10 @@ def persist_state(logger):
         logger.error(f"could not save controller state: {exc}")
 
 
-def observe_restarts(pod_uid, status, now=None):
+def observe_restarts(pod_uid, status, now=None, pod_name=None):
     """Track restart-count increases in the rolling window for each container."""
-    if not pod_uid:
+    pod_key = pod_uid or pod_name
+    if not pod_key:
         return {}, False
     now = time.time() if now is None else now
     cutoff = now - RESTART_WINDOW_SECONDS
@@ -298,7 +299,7 @@ def observe_restarts(pod_uid, status, now=None):
     for container_status in (status or {}).get("containerStatuses", []):
         name = container_status["name"]
         count = int(container_status.get("restartCount", 0))
-        key = f"{pod_uid}.{name}"
+        key = f"{pod_key}.{name}"
         record = _restart_observations.get(key)
         if record is None:
             # Existing cumulative counts cannot be assigned reliable restart times.
@@ -336,7 +337,11 @@ def watch_pods(event, status, meta, name, namespace, body, logger, **_):
         RULE_EVALUATIONS.labels(result="state_error").inc()
         return
 
-    recent_restarts, state_changed = observe_restarts(meta.get("uid"), status)
+    recent_restarts, state_changed = observe_restarts(
+        meta.get("uid"),
+        status,
+        pod_name=name,
+    )
     if state_changed:
         persist_state(logger)
 

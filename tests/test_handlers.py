@@ -168,6 +168,18 @@ def test_restart_count_reset_clears_the_previous_window():
     assert recent == {"app": 0}
 
 
+def test_missing_pod_uid_falls_back_to_pod_name():
+    recent, changed = handlers.observe_restarts(
+        None,
+        make_status(restarts=6),
+        now=1000,
+        pod_name="crasher-1",
+    )
+    assert changed is True
+    assert recent == {"app": 0}
+    assert handlers._restart_observations["crasher-1.app"]["count"] == 6
+
+
 def test_parse_state_reads_legacy_cooldown_format():
     cooldowns, observations = handlers.parse_state({"deployment-1": "1000.5"})
     assert cooldowns == {"deployment-1": 1000.5}
