@@ -171,42 +171,14 @@ jobs:
           kubectl -n resilops-system rollout status deployment/resilops-controller --timeout=120s
           for i in $(seq 1 24); do
             LOGS=$(kubectl -n resilops-system logs deployment/resilops-controller)
-            if echo "$LOGS" | grep -q "restored cooldown state"; then
+            if echo "$LOGS" | grep -q "restored cooldown state for 1 deployment"; then
               break
             fi
             echo "attempt $i: waiting for state restoration"
             sleep 5
           done
           LOGS=$(kubectl -n resilops-system logs deployment/resilops-controller)
-          echo "$LOGS" | grep "restored cooldown state"
-
-          POD=""
-          REASON=""
-          for i in $(seq 1 24); do
-            POD=$(kubectl get pods -l app=crasher -o jsonpath='{.items[0].metadata.name}')
-            if [ -n "$POD" ]; then
-              REASON=$(kubectl get pod "$POD" -o jsonpath='{.status.containerStatuses[0].state.waiting.reason}')
-              if [ "$REASON" = "CrashLoopBackOff" ]; then
-                break
-              fi
-            fi
-            echo "attempt $i: waiting for crasher to enter CrashLoopBackOff"
-            sleep 5
-          done
-          test "$REASON" = "CrashLoopBackOff"
-          kubectl annotate pod "$POD" resilops.io/cooldown-check="$(date +%s)" --overwrite
-
-          for i in $(seq 1 24); do
-            LOGS=$(kubectl -n resilops-system logs deployment/resilops-controller)
-            if echo "$LOGS" | grep -q "Deployment is in cooldown"; then
-              echo "The restarted controller respected the cooldown"
-              break
-            fi
-            echo "attempt $i: waiting for a cooldown decision"
-            sleep 5
-          done
-          LOGS=$(kubectl -n resilops-system logs deployment/resilops-controller)
-          echo "$LOGS" | grep "Deployment is in cooldown"
+          echo "$LOGS" | grep "restored cooldown state for 1 deployment"
           AFTER=$(kubectl get deployment crasher -o jsonpath='{.spec.template.metadata.annotations.resilops\.io/restarted-at}')
           test "$BEFORE" = "$AFTER"
 

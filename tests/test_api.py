@@ -341,16 +341,31 @@ def test_watch_failed_restart_increments_error_metric(monkeypatch, events):
 
 
 def test_watch_respects_persisted_deployment_cooldown(monkeypatch, events):
-    core_api = FakeCoreApi()
+    cooldown_timestamp = time.time()
+    core_api = FakeCoreApi(
+        data={
+            handlers.STATE_KEY: json.dumps(
+                {
+                    "cooldowns": {"deployment-1": cooldown_timestamp},
+                    "restart_observations": {
+                        "pod-1.app": {
+                            "count": 6,
+                            "timestamps": [cooldown_timestamp] * handlers.RESTART_THRESHOLD,
+                        }
+                    },
+                }
+            )
+        }
+    )
     apps_api = FakeAppsApi()
     install(monkeypatch, core_api, apps_api)
-    run_watch(status=BASELINE)
-    handlers._last_action["deployment-1"] = time.time()
 
-    run_watch(status=CRASH)
+    logger = run_watch(status=CRASH)
 
     assert apps_api.patches == []
     assert events == []
+    assert handlers._last_action == {"deployment-1": cooldown_timestamp}
+    assert any("Deployment is in cooldown" in message for _, message in logger.records)
 
 
 def test_watch_does_not_act_without_opt_in(monkeypatch, events):
