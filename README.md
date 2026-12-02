@@ -74,12 +74,13 @@ The controller serves Prometheus metrics on port 8000 at `/metrics`. Dry-run act
 
 ## Monitoring
 
-`deploy/monitoring.yaml` deploys Prometheus and Grafana into a `monitoring` namespace. Prometheus scrapes the controller every 5 seconds through the `resilops-controller-metrics` Service. Grafana loads a Prometheus datasource and a dashboard called "resilops controller" on startup, with no clicks needed. Both services have namespace-scoped ingress policies; use a CNI plugin that enforces Kubernetes NetworkPolicies.
+`deploy/monitoring.yaml` deploys Prometheus and Grafana into a `monitoring` namespace. Prometheus scrapes the controller every 15 seconds through the `resilops-controller-metrics` Service. Grafana provisions a Prometheus datasource and the "ResilOps | Recovery Overview" dashboard on startup, with no clicks needed. The dashboard shows controller availability, restart/error/cooldown totals, and recent recovery activity. Both services have namespace-scoped ingress policies; use a CNI plugin that enforces Kubernetes NetworkPolicies.
 
 ```
 kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n monitoring create secret generic grafana-admin --from-literal=password='<generate-a-unique-password>'
 kubectl apply -f deploy/monitoring.yaml
+kubectl -n monitoring rollout status deployment/grafana --timeout=120s
 kubectl -n monitoring port-forward svc/grafana 3000:3000
 ```
 
@@ -147,6 +148,8 @@ To add the metrics dashboard, first create a unique Grafana password Secret as s
 
 ```
 kubectl apply -f deploy/monitoring.yaml
+kubectl -n monitoring rollout restart deployment/grafana
+kubectl -n monitoring rollout status deployment/grafana --timeout=120s
 kubectl -n monitoring port-forward svc/grafana 3000:3000
 ```
 

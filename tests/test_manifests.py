@@ -210,8 +210,17 @@ def test_grafana_datasource_points_at_prometheus():
 
 def test_dashboard_is_valid_and_uses_the_datasource():
     uid = datasource()["uid"]
-    panels = dashboard()["panels"]
+    overview = dashboard()
+    panels = overview["panels"]
     assert panels
+    assert overview["title"] == "ResilOps | Recovery Overview"
+    assert {
+        "Controller status",
+        "Deployment restarts",
+        "Active cooldowns",
+        "Controller errors",
+        "Stuck pods reported",
+    }.issubset({panel["title"] for panel in panels})
     for panel in panels:
         assert panel["datasource"]["uid"] == uid
 

@@ -150,52 +150,94 @@ data:
   resilops.json: |
     {
       "uid": "resilops",
-      "title": "resilops controller",
+      "title": "ResilOps | Recovery Overview",
+      "description": "Controller health, workload recovery actions, and crash-loop signals.",
+      "tags": ["resilops", "kubernetes", "operations"],
       "schemaVersion": 39,
-      "version": 1,
-      "refresh": "10s",
-      "time": {"from": "now-30m", "to": "now"},
+      "version": 2,
+      "refresh": "15s",
+      "timezone": "browser",
+      "time": {"from": "now-1h", "to": "now"},
       "panels": [
         {
           "id": 1,
           "type": "stat",
-          "title": "Deployment restarts",
-          "gridPos": {"h": 4, "w": 6, "x": 0, "y": 0},
+          "title": "Controller status",
+          "description": "Prometheus scrape health for the controller.",
+          "gridPos": {"h": 4, "w": 4, "x": 0, "y": 0},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "targets": [{"refId": "A", "expr": "sum(resilops_deployments_restarted_total) or vector(0)"}],
-          "options": {"reduceOptions": {"calcs": ["lastNotNull"]}}
+          "targets": [{"refId": "A", "expr": "max(up{job=\"resilops-controller\"}) or vector(0)"}],
+          "fieldConfig": {
+            "defaults": {
+              "mappings": [
+                {
+                  "type": "value",
+                  "options": {
+                    "0": {"text": "DOWN"},
+                    "1": {"text": "UP"}
+                  }
+                }
+              ],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {"color": "red", "value": null},
+                  {"color": "green", "value": 1}
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "colorMode": "background",
+            "graphMode": "none",
+            "reduceOptions": {"calcs": ["lastNotNull"]}
+          }
         },
         {
           "id": 2,
           "type": "stat",
-          "title": "Controller errors",
-          "gridPos": {"h": 4, "w": 6, "x": 6, "y": 0},
+          "title": "Deployment restarts",
+          "description": "Total controller-triggered rollouts since Prometheus started.",
+          "gridPos": {"h": 4, "w": 5, "x": 4, "y": 0},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "targets": [{"refId": "A", "expr": "sum(resilops_errors_total) or vector(0)"}],
-          "options": {"reduceOptions": {"calcs": ["lastNotNull"]}}
+          "targets": [{"refId": "A", "expr": "sum(resilops_deployments_restarted_total) or vector(0)"}],
+          "options": {"colorMode": "value", "graphMode": "area", "reduceOptions": {"calcs": ["lastNotNull"]}}
         },
         {
           "id": 3,
           "type": "stat",
-          "title": "Deployments in cooldown",
-          "gridPos": {"h": 4, "w": 6, "x": 12, "y": 0},
+          "title": "Active cooldowns",
+          "description": "Deployments currently protected from another restart.",
+          "gridPos": {"h": 4, "w": 5, "x": 9, "y": 0},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
           "targets": [{"refId": "A", "expr": "max(resilops_cooldown_owners) or vector(0)"}],
-          "options": {"reduceOptions": {"calcs": ["lastNotNull"]}}
+          "options": {"colorMode": "value", "graphMode": "area", "reduceOptions": {"calcs": ["lastNotNull"]}}
         },
         {
           "id": 4,
           "type": "stat",
-          "title": "Stuck pods reported",
-          "gridPos": {"h": 4, "w": 6, "x": 18, "y": 0},
+          "title": "Controller errors",
+          "description": "Total failed controller operations.",
+          "gridPos": {"h": 4, "w": 5, "x": 14, "y": 0},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "targets": [{"refId": "A", "expr": "sum(resilops_pods_stuck_reported_total) or vector(0)"}],
-          "options": {"reduceOptions": {"calcs": ["lastNotNull"]}}
+          "targets": [{"refId": "A", "expr": "sum(resilops_errors_total) or vector(0)"}],
+          "options": {"colorMode": "value", "graphMode": "area", "reduceOptions": {"calcs": ["lastNotNull"]}}
         },
         {
           "id": 5,
+          "type": "stat",
+          "title": "Stuck pods reported",
+          "description": "Pods reported with an image or configuration failure.",
+          "gridPos": {"h": 4, "w": 5, "x": 19, "y": 0},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"refId": "A", "expr": "sum(resilops_pods_stuck_reported_total) or vector(0)"}],
+          "options": {"colorMode": "value", "graphMode": "area", "reduceOptions": {"calcs": ["lastNotNull"]}}
+        },
+        {
+          "id": 6,
           "type": "timeseries",
-          "title": "Deployment restarts in the last 5 minutes, by namespace",
+          "title": "Deployment restarts - last 5 minutes",
           "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
           "targets": [
@@ -204,30 +246,65 @@ data:
               "expr": "sum by (namespace) (increase(resilops_deployments_restarted_total[5m]))",
               "legendFormat": "{{namespace}}"
             }
-          ]
+          ],
+          "options": {
+            "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+            "tooltip": {"mode": "multi", "sort": "desc"}
+          }
         },
         {
-          "id": 6,
+          "id": 7,
           "type": "timeseries",
-          "title": "Pods reported as stuck, by reason",
+          "title": "Controller errors - rate by operation",
           "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
           "targets": [
             {
               "refId": "A",
-              "expr": "sum by (reason) (resilops_pods_stuck_reported_total)",
-              "legendFormat": "{{reason}}"
+              "expr": "sum by (operation) (rate(resilops_errors_total[5m]))",
+              "legendFormat": "{{operation}}"
             }
-          ]
+          ],
+          "options": {
+            "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+            "tooltip": {"mode": "multi", "sort": "desc"}
+          }
         },
         {
-          "id": 7,
-          "type": "stat",
-          "title": "Rule evaluations",
-          "gridPos": {"h": 4, "w": 6, "x": 0, "y": 12},
+          "id": 8,
+          "type": "timeseries",
+          "title": "Rule evaluations - rate by outcome",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "targets": [{"refId": "A", "expr": "sum(resilops_rule_evaluations_total) or vector(0)"}],
-          "options": {"reduceOptions": {"calcs": ["lastNotNull"]}}
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (result) (rate(resilops_rule_evaluations_total[5m]))",
+              "legendFormat": "{{result}}"
+            }
+          ],
+          "options": {
+            "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+            "tooltip": {"mode": "multi", "sort": "desc"}
+          }
+        },
+        {
+          "id": 9,
+          "type": "timeseries",
+          "title": "Stuck pod reports - last 15 minutes",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (reason) (increase(resilops_pods_stuck_reported_total[15m]))",
+              "legendFormat": "{{reason}}"
+            }
+          ],
+          "options": {
+            "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+            "tooltip": {"mode": "multi", "sort": "desc"}
+          }
         }
       ]
     }
