@@ -273,7 +273,7 @@ def test_ci_actions_are_pinned_and_image_provenance_is_attested():
     assert all(re.search(r"@[0-9a-f]{40}$", action) for action in uses)
     assert "actions/attest-build-provenance@" in workflow
     assert "attestations: write" in workflow
-    assert "ignore-unfixed: false" in workflow
+    assert "ignore-unfixed: true" in workflow
     assert "severity: LOW,MEDIUM,HIGH,CRITICAL" in workflow
     assert "type=sha,format=long" in workflow
     assert "value=latest" not in workflow

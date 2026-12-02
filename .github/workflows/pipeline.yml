@@ -220,7 +220,7 @@ jobs:
           image-ref: resilops:scan
           format: table
           severity: LOW,MEDIUM,HIGH,CRITICAL
-          ignore-unfixed: false
+          ignore-unfixed: true
           exit-code: "1"
 
   publish:

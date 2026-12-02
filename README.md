@@ -179,7 +179,7 @@ The GitHub Actions pipeline has four jobs:
 
 1. `test` runs the unit tests.
 2. `e2e` creates a kind cluster, builds and loads the image, deploys the controller, and starts an opted-in crash-looping workload. It checks that the Deployment template changes, a new ReplicaSet pod is created, the Event is recorded, and the metrics endpoint reports the restart. It then deploys Prometheus and Grafana, and checks that Prometheus scraped the counter and that Grafana loaded the datasource and dashboard. Finally it checks that cooldown state loads after a controller restart and that a pod with a bad image is reported but left alone.
-3. `scan` runs after `e2e`. It builds the image and scans it with Trivy, failing on LOW, MEDIUM, HIGH, and CRITICAL findings, including unfixed findings.
+3. `scan` runs after `e2e`. It builds the image and scans it with Trivy, failing on LOW, MEDIUM, HIGH, and CRITICAL findings when a fix is available. Unfixed findings are reported but do not fail the job.
 4. `publish` pushes the controller image to GitHub Container Registry after the other jobs pass. Each image is tagged with the full source commit SHA and has a GitHub build provenance attestation. Workflow actions are pinned to commit SHAs, runtime images are pinned by digest, and Python dependencies are hash-locked. The runtime lock excludes test-only dependencies.
 
 ## Limitations
