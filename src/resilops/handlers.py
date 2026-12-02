@@ -65,6 +65,24 @@ COOLDOWN_OWNERS.set_function(
     lambda: sum(1 for ts in _last_action.values() if time.time() - ts < COOLDOWN_SECONDS)
 )
 
+for result in (
+    "ignore",
+    "skip",
+    "report",
+    "error",
+    "cooldown",
+    "dry_run",
+    "restart",
+    "state_error",
+):
+    RULE_EVALUATIONS.labels(result=result)
+for namespace in TARGET_NAMESPACES:
+    DEPLOYMENTS_RESTARTED.labels(namespace=namespace)
+for operation in ("load_state", "save_state", "resolve_deployment", "restart_deployment"):
+    ERRORS.labels(operation=operation)
+for reason in STUCK_REASONS:
+    STUCK_REPORTED.labels(reason=reason)
+
 
 @kopf.on.startup()
 def start_metrics(logger, **_):

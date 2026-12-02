@@ -76,6 +76,17 @@ The controller serves Prometheus metrics on port 8000 at `/metrics`. Dry-run act
 
 `deploy/monitoring.yaml` deploys Prometheus and Grafana into a `monitoring` namespace. Prometheus scrapes the controller every 15 seconds through the `resilops-controller-metrics` Service. Grafana provisions a Prometheus datasource and the "ResilOps | Recovery Overview" dashboard on startup, with no clicks needed. The dashboard shows controller availability, restart/error/cooldown totals, and recent recovery activity. Both services have namespace-scoped ingress policies; use a CNI plugin that enforces Kubernetes NetworkPolicies.
 
+Metric label series are initialized at zero, and dashboard time-series panels fall back to zero when there have not been any events yet. To generate demo restart and stuck-pod activity:
+
+```
+kubectl apply -f examples\crasher.yaml
+kubectl delete pod -n default -l app=crasher
+kubectl apply -f examples\bad-image.yaml
+kubectl delete pod -n default -l app=badimage
+```
+
+The controller error panels should remain at zero in a healthy setup; they become non-zero only when a controller operation actually fails.
+
 ```
 kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n monitoring create secret generic grafana-admin --from-literal=password='<generate-a-unique-password>'
@@ -86,9 +97,7 @@ kubectl -n monitoring port-forward svc/grafana 3000:3000
 
 Open http://localhost:3000 and sign in as `resilops-admin`. The password is supplied through the `grafana-admin` Secret and is never stored in the repository. To retrieve it from the cluster, use `kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.password}' | base64 -d`. Anonymous access is disabled.
 
-![Historical screenshot of the resilops Grafana dashboard from an earlier controller version](docs/dashboard.png)
-
-The screenshot predates the Deployment-restart metrics and authenticated Grafana setup; the dashboard manifest contains the current panels.
+![ResilOps Grafana dashboard after a demo run, showing two deployment restarts, one active cooldown, and no controller errors or stuck-pod reports](docs/dashboard.png)
 
 This setup is intended for demos and development. Both Prometheus and Grafana keep their data in an `emptyDir`, so history is lost when their pods restart. For production, provision durable storage, backups, secret rotation, external TLS/authentication, and alerting. NetworkPolicy enforcement and node access for health probes depend on the cluster's CNI.
 

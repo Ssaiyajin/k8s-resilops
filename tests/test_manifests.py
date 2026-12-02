@@ -238,6 +238,14 @@ def test_dashboard_queries_real_metrics():
     ]:
         assert metric in exprs
         assert metric.removesuffix("_total") in source
+    time_series = [panel for panel in dashboard()["panels"] if panel["type"] == "timeseries"]
+    assert len(time_series) == 4
+    assert all(
+        "or on() vector(0)" in target["expr"]
+        for panel in time_series
+        for target in panel["targets"]
+    )
+
 
 def test_example_workloads_have_the_labels_ci_selects_on():
     for name in ("crasher", "badimage"):
@@ -293,5 +301,7 @@ def test_ci_actions_are_pinned_and_image_provenance_is_attested():
 def test_controller_image_uses_digest_and_hash_locked_requirements():
     dockerfile = (ROOT / "Dockerfile").read_text()
     assert re.search(r"^FROM\s+\S+@sha256:[0-9a-f]{64}$", dockerfile, re.MULTILINE)
+    assert "apt-get update" in dockerfile
+    assert "apt-get upgrade -y" in dockerfile
     assert "pip install --no-cache-dir --require-hashes -r requirements.lock" in dockerfile
     assert '"--namespace", "default"' in dockerfile

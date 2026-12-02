@@ -167,6 +167,21 @@ def metric(name, labels=None):
     return REGISTRY.get_sample_value(name, labels or {}) or 0.0
 
 
+def test_labeled_metrics_are_exposed_at_zero_before_events():
+    assert REGISTRY.get_sample_value(
+        "resilops_rule_evaluations_total",
+        {"result": "state_error"},
+    ) == 0.0
+    assert REGISTRY.get_sample_value(
+        "resilops_errors_total",
+        {"operation": "restart_deployment"},
+    ) == 0.0
+    assert REGISTRY.get_sample_value(
+        "resilops_pods_stuck_reported_total",
+        {"reason": "ImagePullBackOff"},
+    ) == 0.0
+
+
 def test_load_state_returns_empty_when_configmap_missing():
     assert handlers.load_state(FakeCoreApi(data=None)) == ({}, {})
 

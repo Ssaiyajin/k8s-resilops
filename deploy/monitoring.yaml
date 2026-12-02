@@ -154,7 +154,7 @@ data:
       "description": "Controller health, workload recovery actions, and crash-loop signals.",
       "tags": ["resilops", "kubernetes", "operations"],
       "schemaVersion": 39,
-      "version": 2,
+      "version": 3,
       "refresh": "15s",
       "timezone": "browser",
       "time": {"from": "now-1h", "to": "now"},
@@ -198,7 +198,7 @@ data:
           "id": 2,
           "type": "stat",
           "title": "Deployment restarts",
-          "description": "Total controller-triggered rollouts since Prometheus started.",
+          "description": "Total controller-triggered rollouts since the controller process started.",
           "gridPos": {"h": 4, "w": 5, "x": 4, "y": 0},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
           "targets": [{"refId": "A", "expr": "sum(resilops_deployments_restarted_total) or vector(0)"}],
@@ -243,7 +243,7 @@ data:
           "targets": [
             {
               "refId": "A",
-              "expr": "sum by (namespace) (increase(resilops_deployments_restarted_total[5m]))",
+              "expr": "sum by (namespace) (increase(resilops_deployments_restarted_total[5m])) or on() vector(0)",
               "legendFormat": "{{namespace}}"
             }
           ],
@@ -261,7 +261,7 @@ data:
           "targets": [
             {
               "refId": "A",
-              "expr": "sum by (operation) (rate(resilops_errors_total[5m]))",
+              "expr": "sum by (operation) (rate(resilops_errors_total[5m])) or on() vector(0)",
               "legendFormat": "{{operation}}"
             }
           ],
@@ -279,7 +279,7 @@ data:
           "targets": [
             {
               "refId": "A",
-              "expr": "sum by (result) (rate(resilops_rule_evaluations_total[5m]))",
+              "expr": "sum by (result) (rate(resilops_rule_evaluations_total[5m])) or on() vector(0)",
               "legendFormat": "{{result}}"
             }
           ],
@@ -297,7 +297,7 @@ data:
           "targets": [
             {
               "refId": "A",
-              "expr": "sum by (reason) (increase(resilops_pods_stuck_reported_total[15m]))",
+              "expr": "sum by (reason) (increase(resilops_pods_stuck_reported_total[15m])) or on() vector(0)",
               "legendFormat": "{{reason}}"
             }
           ],
