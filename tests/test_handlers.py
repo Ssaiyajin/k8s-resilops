@@ -13,17 +13,33 @@ def make_status(reason=None, restarts=0):
 @pytest.fixture(autouse=True)
 def clean_state():
     handlers._last_action.clear()
+    handlers._restart_observations.clear()
+    handlers._reported.clear()
+    handlers._state_loaded = False
     yield
     handlers._last_action.clear()
+    handlers._restart_observations.clear()
+    handlers._reported.clear()
+    handlers._state_loaded = False
 
 
 def fake_clock(monkeypatch, now):
     monkeypatch.setattr(handlers, "time", SimpleNamespace(time=lambda: now))
 
-# --- detection ---
+
+def meta_with_owner(uid="rs-1", **extra):
+    return {
+        "uid": "pod-1",
+        "annotations": {handlers.OPT_IN_ANNOTATION: "true"},
+        "ownerReferences": [
+            {"kind": "ReplicaSet", "name": "app-rs", "uid": uid, "controller": True}
+        ],
+        **extra,
+    }
+
 
 def test_detects_crash_loop():
-    assert handlers.find_crash_loop(make_status("CrashLoopBackOff", 4)) == ("app", 4)
+    assert handlers.find_crash_loop(make_status("CrashLoopBackOff", 6)) == ("app", 6)
 
 
 def test_ignores_other_waiting_reasons():
@@ -39,126 +55,143 @@ def test_handles_missing_status():
     assert handlers.find_crash_loop({}) is None
 
 
-def test_owner_uid():
-    assert handlers.owner_uid({"ownerReferences": [{"uid": "abc"}]}) == "abc"
-    assert handlers.owner_uid({}) is None
-
-
-# --- cooldown ---
-
-def test_no_cooldown_for_unknown_owner():
-    assert handlers.in_cooldown("abc") is False
-
-
-def test_cooldown_active_right_after_action(monkeypatch):
-    fake_clock(monkeypatch, 1000.0)
-    handlers._last_action["abc"] = 1000.0
-    assert handlers.in_cooldown("abc") is True
-
-
-def test_cooldown_expires(monkeypatch):
-    handlers._last_action["abc"] = 1000.0
-    fake_clock(monkeypatch, 1000.0 + handlers.COOLDOWN_SECONDS + 1)
-    assert handlers.in_cooldown("abc") is False
-
-
-def test_cooldown_is_per_owner(monkeypatch):
-    fake_clock(monkeypatch, 1000.0)
-    handlers._last_action["abc"] = 1000.0
-    assert handlers.in_cooldown("other") is False
-
-# --- decide() ---
-
-CRASH = make_status("CrashLoopBackOff", 4)
-
-
-def meta_with_owner(uid="abc", **extra):
-    return {"ownerReferences": [{"uid": uid}], **extra}
-
-
-def test_decide_deletes_crash_looping_pod_with_owner():
-    d = handlers.decide("default", meta_with_owner(), CRASH)
-    assert d.action == "delete"
-    assert d.container == "app"
-    assert d.restarts == 4
-
-
-def test_decide_ignores_system_namespaces():
-    assert handlers.decide("kube-system", meta_with_owner(), CRASH).action == "ignore"
-
-
-def test_decide_ignores_terminating_pod():
-    meta = meta_with_owner(deletionTimestamp="2026-11-29T02:00:00Z")
-    assert handlers.decide("default", meta, CRASH).action == "ignore"
-
-
-def test_decide_ignores_healthy_pod():
-    assert handlers.decide("default", meta_with_owner(), make_status()).action == "ignore"
-
-
-def test_decide_ignores_below_threshold():
-    status = make_status("CrashLoopBackOff", handlers.RESTART_THRESHOLD - 1)
-    assert handlers.decide("default", meta_with_owner(), status).action == "ignore"
-
-
-def test_decide_skips_pod_without_owner():
-    d = handlers.decide("default", {}, CRASH)
-    assert d.action == "skip"
-    assert "no owner" in d.reason
-
-
-def test_decide_skips_when_owner_in_cooldown(monkeypatch):
-    fake_clock(monkeypatch, 1000.0)
-    handlers._last_action["abc"] = 1000.0
-    d = handlers.decide("default", meta_with_owner(), CRASH)
-    assert d.action == "skip"
-    assert "cooldown" in d.reason
-
-# --- stuck pods ---
-
-def test_find_stuck_detects_image_pull_backoff():
+def test_finds_stuck_image_errors():
     assert handlers.find_stuck(make_status("ImagePullBackOff")) == ("app", "ImagePullBackOff")
+    assert handlers.find_stuck(make_status("CrashLoopBackOff", 6)) is None
 
 
-def test_find_stuck_ignores_crash_loop():
-    assert handlers.find_stuck(make_status("CrashLoopBackOff", 5)) is None
+def test_requires_opt_in_annotation():
+    meta = meta_with_owner()
+    meta["annotations"] = {}
+    assert handlers.decide("default", meta, make_status("CrashLoopBackOff"), {"app": 6}).action == "ignore"
 
 
-def test_decide_reports_stuck_pod():
-    d = handlers.decide("default", meta_with_owner(), make_status("ImagePullBackOff"))
-    assert d.action == "report"
-    assert d.reason == "ImagePullBackOff"
+def test_ignores_namespaces_outside_the_target():
+    assert handlers.decide("other", meta_with_owner(), make_status(), {}).action == "ignore"
+    assert handlers.decide("kube-system", meta_with_owner(), make_status(), {}).action == "ignore"
 
 
-def test_decide_reports_stuck_pod_without_owner():
-    assert handlers.decide("default", {}, make_status("ErrImagePull")).action == "report"
+def test_ignores_terminating_pods():
+    meta = meta_with_owner(deletionTimestamp="2026-11-29T02:00:00Z")
+    assert handlers.decide("default", meta, make_status("CrashLoopBackOff"), {"app": 6}).action == "ignore"
 
 
-def test_decide_ignores_stuck_pod_in_system_namespace():
-    status = make_status("ImagePullBackOff")
-    assert handlers.decide("kube-system", meta_with_owner(), status).action == "ignore"
-
-# --- persisted cooldown state ---
-
-def test_parse_state_reads_timestamps():
-    assert handlers.parse_state({"abc": "1000.5"}) == {"abc": 1000.5}
-
-
-def test_parse_state_skips_bad_values():
-    assert handlers.parse_state({"abc": "oops", "def": "5"}) == {"def": 5.0}
+def test_only_restarts_after_more_than_five_observed_restarts():
+    status = make_status("CrashLoopBackOff", 6)
+    assert handlers.decide("default", meta_with_owner(), status, {"app": 5}).action == "ignore"
+    decision = handlers.decide("default", meta_with_owner(), status, {"app": 6})
+    assert decision.action == "restart"
+    assert decision.restarts == 6
+    assert decision.container == "app"
 
 
-def test_parse_state_handles_none():
-    assert handlers.parse_state(None) == {}
+def test_restarts_for_a_qualifying_container_when_another_is_below_threshold():
+    status = {
+        "containerStatuses": [
+            {"name": "sidecar", "state": {"waiting": {"reason": "CrashLoopBackOff"}}},
+            {"name": "app", "state": {"waiting": {"reason": "CrashLoopBackOff"}}},
+        ]
+    }
+    decision = handlers.decide(
+        "default",
+        meta_with_owner(),
+        status,
+        {"sidecar": 2, "app": 6},
+    )
+    assert decision.action == "restart"
+    assert decision.container == "app"
 
 
-def test_prune_state_drops_expired_entries():
+def test_does_not_restart_pods_without_a_replicaset_owner():
+    decision = handlers.decide(
+        "default",
+        {"annotations": {handlers.OPT_IN_ANNOTATION: "true"}},
+        make_status("CrashLoopBackOff"),
+        {"app": 6},
+    )
+    assert decision.action == "skip"
+
+
+def test_reports_stuck_pod_before_considering_restart_count():
+    decision = handlers.decide(
+        "default",
+        meta_with_owner(),
+        make_status("ImagePullBackOff", 0),
+        {"app": 6},
+    )
+    assert decision.action == "report"
+    assert decision.reason == "ImagePullBackOff"
+
+
+def test_cooldown_is_per_deployment_and_expires(monkeypatch):
+    fake_clock(monkeypatch, 1000.0)
+    assert handlers.in_cooldown("deployment-1") is False
+    handlers._last_action["deployment-1"] = 1000.0
+    assert handlers.in_cooldown("deployment-1") is True
+    assert handlers.in_cooldown("deployment-2") is False
+    fake_clock(monkeypatch, 1000.0 + handlers.COOLDOWN_SECONDS + 1)
+    assert handlers.in_cooldown("deployment-1") is False
+
+
+def test_new_pod_restart_count_is_a_baseline():
+    recent, changed = handlers.observe_restarts("pod-1", make_status("CrashLoopBackOff", 8), now=1000)
+    assert changed is True
+    assert recent == {"app": 0}
+    assert handlers._restart_observations["pod-1.app"]["count"] == 8
+
+
+def test_counts_only_restart_count_increases_within_window():
+    handlers.observe_restarts("pod-1", make_status(restarts=0), now=1000)
+    recent, changed = handlers.observe_restarts("pod-1", make_status(restarts=6), now=1010)
+    assert changed is True
+    assert recent == {"app": 6}
+    recent, _ = handlers.observe_restarts("pod-1", make_status(restarts=6), now=1011)
+    assert recent == {"app": 6}
+
+
+def test_expires_restart_observations_at_the_window_boundary():
+    handlers.observe_restarts("pod-1", make_status(restarts=0), now=1000)
+    handlers.observe_restarts("pod-1", make_status(restarts=6), now=1001)
+    recent, _ = handlers.observe_restarts(
+        "pod-1",
+        make_status(restarts=6),
+        now=1001 + handlers.RESTART_WINDOW_SECONDS,
+    )
+    assert recent == {"app": 0}
+
+
+def test_restart_count_reset_clears_the_previous_window():
+    handlers.observe_restarts("pod-1", make_status(restarts=0), now=1000)
+    handlers.observe_restarts("pod-1", make_status(restarts=6), now=1001)
+    recent, changed = handlers.observe_restarts("pod-1", make_status(restarts=0), now=1002)
+    assert changed is True
+    assert recent == {"app": 0}
+
+
+def test_parse_state_reads_legacy_cooldown_format():
+    cooldowns, observations = handlers.parse_state({"deployment-1": "1000.5"})
+    assert cooldowns == {"deployment-1": 1000.5}
+    assert observations == {}
+
+
+def test_parse_state_round_trips_new_state():
+    data = {
+        handlers.STATE_KEY: (
+            '{"cooldowns":{"deployment-1":1000},'
+            '"restart_observations":{"pod-1.app":{"count":6,"timestamps":[990,995]}}}'
+        )
+    }
+    cooldowns, observations = handlers.parse_state(data)
+    assert cooldowns == {"deployment-1": 1000.0}
+    assert observations == {"pod-1.app": {"count": 6, "timestamps": [990.0, 995.0]}}
+
+
+def test_parse_state_rejects_malformed_json():
+    with pytest.raises(ValueError):
+        handlers.parse_state({handlers.STATE_KEY: "not-json"})
+
+
+def test_prune_state_drops_expired_cooldowns():
     now = 5000.0
     state = {"old": now - handlers.COOLDOWN_SECONDS - 1, "new": now - 10}
     assert handlers.prune_state(state, now) == {"new": now - 10}
-
-
-def test_prune_state_keeps_everything_fresh():
-    now = 5000.0
-    state = {"a": now - 1, "b": now - 100}
-    assert handlers.prune_state(state, now) == state

@@ -16,6 +16,8 @@ spec:
     metadata:
       labels:
         app: badimage
+      annotations:
+        resilops.io/enabled: "true"
     spec:
       containers:
         - name: badimage

@@ -35,6 +35,8 @@ def test_manager_manifest_parses():
         "ClusterRoleBinding",
         "Role",
         "RoleBinding",
+        "Role",
+        "RoleBinding",
         "Deployment",
         "Service",
     ]
@@ -46,6 +48,18 @@ def test_controller_container_is_hardened():
     security = container["securityContext"]
     assert security["readOnlyRootFilesystem"] is True
     assert security["allowPrivilegeEscalation"] is False
+
+
+def test_workload_write_permissions_are_namespace_scoped():
+    docs = load("manager.yaml")
+    cluster_role = find(docs, "ClusterRole", "resilops-controller")
+    assert all("deployments" not in rule["resources"] for rule in cluster_role["rules"])
+    assert all("delete" not in rule["verbs"] for rule in cluster_role["rules"])
+
+    role = find(docs, "Role", "resilops-controller-workloads")
+    assert role["metadata"]["namespace"] == "default"
+    deployment_rule = next(rule for rule in role["rules"] if "deployments" in rule["resources"])
+    assert deployment_rule["verbs"] == ["get", "patch"]
 
 
 def test_metrics_service_points_at_the_metrics_port():
@@ -112,8 +126,9 @@ def test_dashboard_queries_real_metrics():
     exprs = " ".join(t["expr"] for p in dashboard()["panels"] for t in p["targets"])
     source = HANDLERS.read_text()
     for metric in [
-        "resilops_pods_healed_total",
-        "resilops_delete_errors_total",
+        "resilops_deployments_restarted_total",
+        "resilops_rule_evaluations_total",
+        "resilops_errors_total",
         "resilops_pods_stuck_reported_total",
         "resilops_cooldown_owners",
     ]:
@@ -128,3 +143,6 @@ def test_example_workloads_have_the_labels_ci_selects_on():
         assert deployment["metadata"]["name"] == name
         assert deployment["spec"]["selector"]["matchLabels"] == {"app": name}
         assert deployment["spec"]["template"]["metadata"]["labels"] == {"app": name}
+        assert deployment["spec"]["template"]["metadata"]["annotations"] == {
+            "resilops.io/enabled": "true"
+        }

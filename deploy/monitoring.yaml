@@ -139,25 +139,25 @@ data:
         {
           "id": 1,
           "type": "stat",
-          "title": "Pods healed",
+          "title": "Deployment restarts",
           "gridPos": {"h": 4, "w": 6, "x": 0, "y": 0},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "targets": [{"refId": "A", "expr": "sum(resilops_pods_healed_total) or vector(0)"}],
+          "targets": [{"refId": "A", "expr": "sum(resilops_deployments_restarted_total) or vector(0)"}],
           "options": {"reduceOptions": {"calcs": ["lastNotNull"]}}
         },
         {
           "id": 2,
           "type": "stat",
-          "title": "Failed deletes",
+          "title": "Controller errors",
           "gridPos": {"h": 4, "w": 6, "x": 6, "y": 0},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "targets": [{"refId": "A", "expr": "sum(resilops_delete_errors_total) or vector(0)"}],
+          "targets": [{"refId": "A", "expr": "sum(resilops_errors_total) or vector(0)"}],
           "options": {"reduceOptions": {"calcs": ["lastNotNull"]}}
         },
         {
           "id": 3,
           "type": "stat",
-          "title": "Owners in cooldown",
+          "title": "Deployments in cooldown",
           "gridPos": {"h": 4, "w": 6, "x": 12, "y": 0},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
           "targets": [{"refId": "A", "expr": "max(resilops_cooldown_owners) or vector(0)"}],
@@ -175,13 +175,13 @@ data:
         {
           "id": 5,
           "type": "timeseries",
-          "title": "Pods healed in the last 5 minutes, by namespace",
+          "title": "Deployment restarts in the last 5 minutes, by namespace",
           "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
           "targets": [
             {
               "refId": "A",
-              "expr": "sum by (namespace) (increase(resilops_pods_healed_total[5m]))",
+              "expr": "sum by (namespace) (increase(resilops_deployments_restarted_total[5m]))",
               "legendFormat": "{{namespace}}"
             }
           ]
@@ -199,6 +199,15 @@ data:
               "legendFormat": "{{reason}}"
             }
           ]
+        },
+        {
+          "id": 7,
+          "type": "stat",
+          "title": "Rule evaluations",
+          "gridPos": {"h": 4, "w": 6, "x": 0, "y": 12},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"refId": "A", "expr": "sum(resilops_rule_evaluations_total) or vector(0)"}],
+          "options": {"reduceOptions": {"calcs": ["lastNotNull"]}}
         }
       ]
     }
