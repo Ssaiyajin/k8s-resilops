@@ -11,8 +11,8 @@ metadata:
 data:
   prometheus.yml: |
     global:
-      scrape_interval: 5s
-      evaluation_interval: 15s
+      scrape_interval: 15s
+      evaluation_interval: 30s
     scrape_configs:
       - job_name: resilops-controller
         static_configs:
@@ -36,12 +36,14 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 65534
+        runAsGroup: 65534
         fsGroup: 65534
         seccompProfile:
           type: RuntimeDefault
+      automountServiceAccountToken: false
       containers:
         - name: prometheus
-          image: prom/prometheus:v2.53.0
+          image: prom/prometheus:v2.53.0@sha256:075b1ba2c4ebb04bc3a6ab86c06ec8d8099f8fda1c96ef6d104d9bb1def1d8bc
           args:
             - --config.file=/etc/prometheus/prometheus.yml
             - --storage.tsdb.path=/prometheus
@@ -53,12 +55,26 @@ spec:
             httpGet:
               path: /-/ready
               port: web
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: web
+            periodSeconds: 20
+            timeoutSeconds: 3
+          startupProbe:
+            httpGet:
+              path: /-/ready
+              port: web
             periodSeconds: 5
+            failureThreshold: 30
           resources:
             requests:
               cpu: 50m
               memory: 128Mi
             limits:
+              cpu: 500m
               memory: 512Mi
           securityContext:
             allowPrivilegeEscalation: false
@@ -70,11 +86,15 @@ spec:
               mountPath: /etc/prometheus
             - name: data
               mountPath: /prometheus
+            - name: tmp
+              mountPath: /tmp
       volumes:
         - name: config
           configMap:
             name: prometheus-config
         - name: data
+          emptyDir: {}
+        - name: tmp
           emptyDir: {}
 ---
 apiVersion: v1
@@ -130,75 +150,161 @@ data:
   resilops.json: |
     {
       "uid": "resilops",
-      "title": "resilops controller",
+      "title": "ResilOps | Recovery Overview",
+      "description": "Controller health, workload recovery actions, and crash-loop signals.",
+      "tags": ["resilops", "kubernetes", "operations"],
       "schemaVersion": 39,
-      "version": 1,
-      "refresh": "10s",
-      "time": {"from": "now-30m", "to": "now"},
+      "version": 3,
+      "refresh": "15s",
+      "timezone": "browser",
+      "time": {"from": "now-1h", "to": "now"},
       "panels": [
         {
           "id": 1,
           "type": "stat",
-          "title": "Pods healed",
-          "gridPos": {"h": 4, "w": 6, "x": 0, "y": 0},
+          "title": "Controller status",
+          "description": "Prometheus scrape health for the controller.",
+          "gridPos": {"h": 4, "w": 4, "x": 0, "y": 0},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "targets": [{"refId": "A", "expr": "sum(resilops_pods_healed_total) or vector(0)"}],
-          "options": {"reduceOptions": {"calcs": ["lastNotNull"]}}
+          "targets": [{"refId": "A", "expr": "max(up{job=\"resilops-controller\"}) or vector(0)"}],
+          "fieldConfig": {
+            "defaults": {
+              "mappings": [
+                {
+                  "type": "value",
+                  "options": {
+                    "0": {"text": "DOWN"},
+                    "1": {"text": "UP"}
+                  }
+                }
+              ],
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {"color": "red", "value": null},
+                  {"color": "green", "value": 1}
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "colorMode": "background",
+            "graphMode": "none",
+            "reduceOptions": {"calcs": ["lastNotNull"]}
+          }
         },
         {
           "id": 2,
           "type": "stat",
-          "title": "Failed deletes",
-          "gridPos": {"h": 4, "w": 6, "x": 6, "y": 0},
+          "title": "Deployment restarts",
+          "description": "Total controller-triggered rollouts since the controller process started.",
+          "gridPos": {"h": 4, "w": 5, "x": 4, "y": 0},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "targets": [{"refId": "A", "expr": "sum(resilops_delete_errors_total) or vector(0)"}],
-          "options": {"reduceOptions": {"calcs": ["lastNotNull"]}}
+          "targets": [{"refId": "A", "expr": "sum(resilops_deployments_restarted_total) or vector(0)"}],
+          "options": {"colorMode": "value", "graphMode": "area", "reduceOptions": {"calcs": ["lastNotNull"]}}
         },
         {
           "id": 3,
           "type": "stat",
-          "title": "Owners in cooldown",
-          "gridPos": {"h": 4, "w": 6, "x": 12, "y": 0},
+          "title": "Active cooldowns",
+          "description": "Deployments currently protected from another restart.",
+          "gridPos": {"h": 4, "w": 5, "x": 9, "y": 0},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
           "targets": [{"refId": "A", "expr": "max(resilops_cooldown_owners) or vector(0)"}],
-          "options": {"reduceOptions": {"calcs": ["lastNotNull"]}}
+          "options": {"colorMode": "value", "graphMode": "area", "reduceOptions": {"calcs": ["lastNotNull"]}}
         },
         {
           "id": 4,
           "type": "stat",
-          "title": "Stuck pods reported",
-          "gridPos": {"h": 4, "w": 6, "x": 18, "y": 0},
+          "title": "Controller errors",
+          "description": "Total failed controller operations.",
+          "gridPos": {"h": 4, "w": 5, "x": 14, "y": 0},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "targets": [{"refId": "A", "expr": "sum(resilops_pods_stuck_reported_total) or vector(0)"}],
-          "options": {"reduceOptions": {"calcs": ["lastNotNull"]}}
+          "targets": [{"refId": "A", "expr": "sum(resilops_errors_total) or vector(0)"}],
+          "options": {"colorMode": "value", "graphMode": "area", "reduceOptions": {"calcs": ["lastNotNull"]}}
         },
         {
           "id": 5,
+          "type": "stat",
+          "title": "Stuck pods reported",
+          "description": "Pods reported with an image or configuration failure.",
+          "gridPos": {"h": 4, "w": 5, "x": 19, "y": 0},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"refId": "A", "expr": "sum(resilops_pods_stuck_reported_total) or vector(0)"}],
+          "options": {"colorMode": "value", "graphMode": "area", "reduceOptions": {"calcs": ["lastNotNull"]}}
+        },
+        {
+          "id": 6,
           "type": "timeseries",
-          "title": "Pods healed in the last 5 minutes, by namespace",
+          "title": "Deployment restarts - last 5 minutes",
           "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
           "targets": [
             {
               "refId": "A",
-              "expr": "sum by (namespace) (increase(resilops_pods_healed_total[5m]))",
+              "expr": "sum by (namespace) (increase(resilops_deployments_restarted_total[5m])) or on() vector(0)",
               "legendFormat": "{{namespace}}"
             }
-          ]
+          ],
+          "options": {
+            "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+            "tooltip": {"mode": "multi", "sort": "desc"}
+          }
         },
         {
-          "id": 6,
+          "id": 7,
           "type": "timeseries",
-          "title": "Pods reported as stuck, by reason",
+          "title": "Controller errors - rate by operation",
           "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
           "targets": [
             {
               "refId": "A",
-              "expr": "sum by (reason) (resilops_pods_stuck_reported_total)",
+              "expr": "sum by (operation) (rate(resilops_errors_total[5m])) or on() vector(0)",
+              "legendFormat": "{{operation}}"
+            }
+          ],
+          "options": {
+            "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+            "tooltip": {"mode": "multi", "sort": "desc"}
+          }
+        },
+        {
+          "id": 8,
+          "type": "timeseries",
+          "title": "Rule evaluations - rate by outcome",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (result) (rate(resilops_rule_evaluations_total[5m])) or on() vector(0)",
+              "legendFormat": "{{result}}"
+            }
+          ],
+          "options": {
+            "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+            "tooltip": {"mode": "multi", "sort": "desc"}
+          }
+        },
+        {
+          "id": 9,
+          "type": "timeseries",
+          "title": "Stuck pod reports - last 15 minutes",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (reason) (increase(resilops_pods_stuck_reported_total[15m])) or on() vector(0)",
               "legendFormat": "{{reason}}"
             }
-          ]
+          ],
+          "options": {
+            "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+            "tooltip": {"mode": "multi", "sort": "desc"}
+          }
         }
       ]
     }
@@ -221,17 +327,24 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 472
+        runAsGroup: 472
         fsGroup: 472
         seccompProfile:
           type: RuntimeDefault
+      automountServiceAccountToken: false
       containers:
         - name: grafana
-          image: grafana/grafana:11.2.0
+          image: grafana/grafana:11.2.0@sha256:408afb9726de5122b00a2576763a8a57a3c86d5b0eff5305bc994ceb3eb96c3f
           env:
             - name: GF_AUTH_ANONYMOUS_ENABLED
-              value: "true"
-            - name: GF_AUTH_ANONYMOUS_ORG_ROLE
-              value: Viewer
+              value: "false"
+            - name: GF_SECURITY_ADMIN_USER
+              value: resilops-admin
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-admin
+                  key: password
             - name: GF_ANALYTICS_REPORTING_ENABLED
               value: "false"
             - name: GF_ANALYTICS_CHECK_FOR_UPDATES
@@ -243,15 +356,30 @@ spec:
             httpGet:
               path: /api/health
               port: web
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: web
+            periodSeconds: 20
+            timeoutSeconds: 3
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: web
             periodSeconds: 5
+            failureThreshold: 30
           resources:
             requests:
               cpu: 50m
               memory: 128Mi
             limits:
+              cpu: 500m
               memory: 512Mi
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
           volumeMounts:
@@ -263,6 +391,10 @@ spec:
               mountPath: /etc/grafana/provisioning/dashboards
             - name: dashboards
               mountPath: /etc/grafana/dashboards
+            - name: tmp
+              mountPath: /tmp
+            - name: logs
+              mountPath: /var/log/grafana
       volumes:
         - name: data
           emptyDir: {}
@@ -275,6 +407,10 @@ spec:
         - name: dashboards
           configMap:
             name: grafana-dashboards
+        - name: tmp
+          emptyDir: {}
+        - name: logs
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
@@ -288,3 +424,44 @@ spec:
     - name: web
       port: 3000
       targetPort: web
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: monitoring-ingress
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app: grafana
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 3000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: prometheus-ingress
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app: prometheus
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app: grafana
+      ports:
+        - protocol: TCP
+          port: 9090

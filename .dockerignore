@@ -1,0 +1,12 @@
+.git
+.venv
+.pytest_cache
+__pycache__
+*.py[cod]
+tests
+docs
+examples
+deploy
+.github
+README.md
+requirements.txt

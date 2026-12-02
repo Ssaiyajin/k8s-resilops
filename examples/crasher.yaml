@@ -1,5 +1,5 @@
-# A workload that crashes on purpose. The controller should delete its pod
-# once it has restarted 3 times, and the Deployment will create a new one.
+# A workload that crashes on purpose. The controller restarts this Deployment
+# after its opted-in pod records at least five restarts within ten minutes.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -15,8 +15,10 @@ spec:
     metadata:
       labels:
         app: crasher
+      annotations:
+        resilops.io/enabled: "true"
     spec:
       containers:
         - name: crasher
-          image: busybox:1.36
+          image: busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
           command: ["/bin/sh", "-c", "exit 1"]

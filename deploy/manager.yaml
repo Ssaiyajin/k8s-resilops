@@ -12,26 +12,56 @@ metadata:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: resilops-controller
+  name: resilops-controller-discovery
 rules:
-  - apiGroups: [""]
-    resources: [pods]
-    verbs: [get, list, watch, delete]
-  - apiGroups: [""]
-    resources: [events]
-    verbs: [create, patch]
-  - apiGroups: [apiextensions.k8s.io]
+  - apiGroups: ["apiextensions.k8s.io"]
     resources: [customresourcedefinitions]
     verbs: [list, watch]
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: resilops-controller
+  name: resilops-controller-discovery
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: resilops-controller
+  name: resilops-controller-discovery
+subjects:
+  - kind: ServiceAccount
+    name: resilops-controller
+    namespace: resilops-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: resilops-controller-workloads
+  namespace: default
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+  - apiGroups: ["apps"]
+    resources: [replicasets]
+    verbs: [get]
+  - apiGroups: ["apps"]
+    resources: [deployments]
+    verbs: [get, patch]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: resilops-controller-workloads
+  namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: resilops-controller-workloads
 subjects:
   - kind: ServiceAccount
     name: resilops-controller
@@ -88,8 +118,12 @@ spec:
           image: resilops:dev
           imagePullPolicy: IfNotPresent
           env:
+            - name: RESILOPS_TARGET_NAMESPACES
+              value: "default"
             - name: RESILOPS_RESTART_THRESHOLD
-              value: "3"
+              value: "5"
+            - name: RESILOPS_RESTART_WINDOW_SECONDS
+              value: "600"
             - name: RESILOPS_COOLDOWN_SECONDS
               value: "300"
             - name: RESILOPS_DRY_RUN
@@ -126,6 +160,31 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: resilops-controller-ingress
+  namespace: resilops-system
+spec:
+  podSelector:
+    matchLabels:
+      app: resilops-controller
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app: prometheus
+      ports:
+        - protocol: TCP
+          port: 8000
+    - ports:
+        - protocol: TCP
+          port: 8080
 ---
 apiVersion: v1
 kind: Service

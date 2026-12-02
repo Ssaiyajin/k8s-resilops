@@ -1,14 +1,22 @@
+import json
 import time
 from types import SimpleNamespace
-from prometheus_client import REGISTRY
+
 import pytest
 from kubernetes.client.rest import ApiException
+from prometheus_client import REGISTRY
 
 from src.resilops import handlers
 
+
 CRASH = {
     "containerStatuses": [
-        {"name": "app", "restartCount": 4, "state": {"waiting": {"reason": "CrashLoopBackOff"}}}
+        {"name": "app", "restartCount": 6, "state": {"waiting": {"reason": "CrashLoopBackOff"}}}
+    ]
+}
+BASELINE = {
+    "containerStatuses": [
+        {"name": "app", "restartCount": 0, "state": {"waiting": {"reason": "CrashLoopBackOff"}}}
     ]
 }
 STUCK = {
@@ -16,7 +24,13 @@ STUCK = {
         {"name": "app", "restartCount": 0, "state": {"waiting": {"reason": "ImagePullBackOff"}}}
     ]
 }
-OWNED_POD = {"uid": "pod-1", "ownerReferences": [{"uid": "owner-1"}]}
+OWNED_POD = {
+    "uid": "pod-1",
+    "annotations": {handlers.OPT_IN_ANNOTATION: "true"},
+    "ownerReferences": [
+        {"kind": "ReplicaSet", "name": "crasher-rs", "uid": "rs-1", "controller": True}
+    ],
+}
 
 
 class FakeLogger:
@@ -36,29 +50,24 @@ class FakeLogger:
         return [level for level, _ in self.records]
 
 
-class FakeApi:
-    """Stands in for kubernetes.client.CoreV1Api. data=None means the ConfigMap does not exist."""
-
-    def __init__(self, data=None, read_error=None, delete_error=None, write_error=None):
+class FakeCoreApi:
+    def __init__(self, data=None, read_error=None, write_error=None):
         self.data = data
         self.read_error = read_error
-        self.delete_error = delete_error
         self.write_error = write_error
-        self.deleted = []
         self.created = 0
         self.replaced = 0
-
-    def delete_namespaced_pod(self, name, namespace):
-        if self.delete_error:
-            raise self.delete_error
-        self.deleted.append((namespace, name))
+        self.replaced_resource_version = None
 
     def read_namespaced_config_map(self, name, namespace):
         if self.read_error:
             raise self.read_error
         if self.data is None:
             raise ApiException(status=404, reason="Not Found")
-        return SimpleNamespace(data=dict(self.data))
+        return SimpleNamespace(
+            data=dict(self.data),
+            metadata=SimpleNamespace(resource_version="resource-version-1"),
+        )
 
     def replace_namespaced_config_map(self, name, namespace, body):
         if self.write_error:
@@ -66,6 +75,7 @@ class FakeApi:
         if self.data is None:
             raise ApiException(status=404, reason="Not Found")
         self.data = dict(body.data)
+        self.replaced_resource_version = body.metadata.resource_version
         self.replaced += 1
 
     def create_namespaced_config_map(self, namespace, body):
@@ -75,13 +85,49 @@ class FakeApi:
         self.created += 1
 
 
+def _owner(kind, name, uid):
+    return SimpleNamespace(kind=kind, name=name, uid=uid, controller=True)
+
+
+class FakeAppsApi:
+    def __init__(self, patch_error=None, opt_in=True, replica_set_uid="rs-1"):
+        self.patch_error = patch_error
+        self.replica_set = SimpleNamespace(
+            metadata=SimpleNamespace(
+                uid=replica_set_uid,
+                owner_references=[_owner("Deployment", "crasher", "deployment-1")],
+            )
+        )
+        annotations = {handlers.OPT_IN_ANNOTATION: "true"} if opt_in else {}
+        self.deployment = SimpleNamespace(
+            metadata=SimpleNamespace(uid="deployment-1", name="crasher"),
+            spec=SimpleNamespace(
+                template=SimpleNamespace(metadata=SimpleNamespace(annotations=annotations))
+            ),
+        )
+        self.patches = []
+
+    def read_namespaced_replica_set(self, name, namespace):
+        return self.replica_set
+
+    def read_namespaced_deployment(self, name, namespace):
+        return self.deployment
+
+    def patch_namespaced_deployment(self, name, namespace, body):
+        if self.patch_error:
+            raise self.patch_error
+        self.patches.append((name, namespace, body))
+
+
 @pytest.fixture(autouse=True)
 def clean_state():
     handlers._last_action.clear()
+    handlers._restart_observations.clear()
     handlers._reported.clear()
     handlers._state_loaded = False
     yield
     handlers._last_action.clear()
+    handlers._restart_observations.clear()
     handlers._reported.clear()
     handlers._state_loaded = False
 
@@ -93,211 +139,290 @@ def events(monkeypatch):
     return recorded
 
 
-def install(monkeypatch, api):
-    monkeypatch.setattr(handlers.client, "CoreV1Api", lambda: api)
+def install(monkeypatch, core_api, apps_api=None):
+    monkeypatch.setattr(handlers.client, "CoreV1Api", lambda: core_api)
+    monkeypatch.setattr(handlers.client, "AppsV1Api", lambda: apps_api or FakeAppsApi())
 
 
-def run_watch(meta=OWNED_POD, status=CRASH, namespace="default", name="app-1"):
+def run_watch(meta=OWNED_POD, status=CRASH, namespace="default", name="crasher-1"):
     logger = FakeLogger()
     handlers.watch_pods(
-        event={}, status=status, meta=meta, name=name,
-        namespace=namespace, body={}, logger=logger,
+        event={},
+        status=status,
+        meta=meta,
+        name=name,
+        namespace=namespace,
+        body={},
+        logger=logger,
     )
     return logger
 
 
-# --- load_state ---
+def run_crash_after_baseline(core_api, meta=OWNED_POD, apps_api=None, events=None):
+    run_watch(meta=meta, status=BASELINE)
+    return run_watch(meta=meta, status=CRASH)
 
-def test_load_state_returns_empty_when_configmap_missing():
-    assert handlers.load_state(FakeApi(data=None)) == {}
-
-
-def test_load_state_parses_and_prunes(monkeypatch):
-    monkeypatch.setattr(handlers, "time", SimpleNamespace(time=lambda: 1000.0))
-    data = {"old": str(1000.0 - handlers.COOLDOWN_SECONDS - 1), "new": "990.0"}
-    assert handlers.load_state(FakeApi(data=data)) == {"new": 990.0}
-
-
-def test_load_state_raises_on_other_api_errors():
-    api = FakeApi(read_error=ApiException(status=500, reason="boom"))
-    with pytest.raises(ApiException):
-        handlers.load_state(api)
-
-
-# --- save_state ---
-
-def test_save_state_creates_configmap_when_missing():
-    api = FakeApi(data=None)
-    handlers.save_state(api, {"a": 1.5})
-    assert api.created == 1
-    assert api.data == {"a": "1.5"}
-
-
-def test_save_state_replaces_existing_configmap():
-    api = FakeApi(data={"old": "1"})
-    handlers.save_state(api, {"a": 1.5})
-    assert api.replaced == 1
-    assert api.data == {"a": "1.5"}
-
-
-def test_save_state_raises_on_other_api_errors():
-    api = FakeApi(data={}, write_error=ApiException(status=500, reason="boom"))
-    with pytest.raises(ApiException):
-        handlers.save_state(api, {"a": 1.5})
-
-
-# --- ensure_state_loaded / persist_state ---
-
-def test_ensure_state_loaded_restores_cooldown(monkeypatch):
-    api = FakeApi(data={"owner-1": str(time.time() - 10)})
-    install(monkeypatch, api)
-    handlers.ensure_state_loaded(FakeLogger())
-    assert "owner-1" in handlers._last_action
-
-
-def test_ensure_state_loaded_only_loads_once(monkeypatch):
-    api = FakeApi(data={"owner-1": str(time.time())})
-    install(monkeypatch, api)
-    handlers.ensure_state_loaded(FakeLogger())
-    api.data = {"owner-2": str(time.time())}
-    handlers.ensure_state_loaded(FakeLogger())
-    assert set(handlers._last_action) == {"owner-1"}
-
-
-def test_ensure_state_loaded_survives_api_error(monkeypatch):
-    api = FakeApi(read_error=ApiException(status=500, reason="boom"))
-    install(monkeypatch, api)
-    logger = FakeLogger()
-    handlers.ensure_state_loaded(logger)
-    assert handlers._last_action == {}
-    assert "error" in logger.levels()
-
-
-def test_persist_state_writes_cooldown(monkeypatch):
-    api = FakeApi(data=None)
-    install(monkeypatch, api)
-    handlers._last_action["owner-1"] = time.time()
-    handlers.persist_state(FakeLogger())
-    assert "owner-1" in api.data
-
-
-def test_persist_state_logs_errors_and_keeps_going(monkeypatch):
-    api = FakeApi(data={}, write_error=ApiException(status=500, reason="boom"))
-    install(monkeypatch, api)
-    handlers._last_action["owner-1"] = time.time()
-    logger = FakeLogger()
-    handlers.persist_state(logger)
-    assert "error" in logger.levels()
-
-
-# --- watch_pods against the fake API ---
-
-def test_watch_deletes_pod_records_event_and_saves_state(monkeypatch, events):
-    api = FakeApi()
-    install(monkeypatch, api)
-    run_watch()
-    assert api.deleted == [("default", "app-1")]
-    assert "owner-1" in handlers._last_action
-    assert "owner-1" in api.data
-    assert events[0]["reason"] == "CrashLoopHealing"
-    assert events[0]["type"] == "Warning"
-
-
-def test_watch_dry_run_changes_nothing(monkeypatch, events):
-    monkeypatch.setattr(handlers, "DRY_RUN", True)
-    api = FakeApi()
-    install(monkeypatch, api)
-    run_watch()
-    assert api.deleted == []
-    assert events == []
-    assert handlers._last_action == {}
-
-
-def test_watch_failed_delete_records_nothing(monkeypatch, events):
-    api = FakeApi(delete_error=ApiException(status=500, reason="boom"))
-    install(monkeypatch, api)
-    logger = run_watch()
-    assert api.deleted == []
-    assert events == []
-    assert handlers._last_action == {}
-    assert "error" in logger.levels()
-
-
-def test_watch_respects_cooldown(monkeypatch, events):
-    api = FakeApi()
-    install(monkeypatch, api)
-    handlers._last_action["owner-1"] = time.time()
-    run_watch()
-    assert api.deleted == []
-    assert events == []
-
-
-def test_watch_leaves_pod_without_owner_alone(monkeypatch, events):
-    api = FakeApi()
-    install(monkeypatch, api)
-    run_watch(meta={"uid": "pod-1"})
-    assert api.deleted == []
-    assert events == []
-
-
-def test_watch_reports_stuck_pod_once_and_never_deletes(monkeypatch, events):
-    api = FakeApi()
-    install(monkeypatch, api)
-    run_watch(status=STUCK)
-    run_watch(status=STUCK)
-    assert api.deleted == []
-    assert len(events) == 1
-    assert events[0]["reason"] == "PodStuck"
-
-
-def test_watch_honours_cooldown_stored_before_a_restart(monkeypatch, events):
-    api = FakeApi(data={"owner-1": str(time.time())})
-    install(monkeypatch, api)
-    run_watch()
-    assert api.deleted == []
-    assert events == []
-
-    # --- metrics ---
 
 def metric(name, labels=None):
     return REGISTRY.get_sample_value(name, labels or {}) or 0.0
 
 
-def test_healed_counter_counts_a_delete(monkeypatch, events):
-    install(monkeypatch, FakeApi())
-    labels = {"namespace": "default"}
-    before = metric("resilops_pods_healed_total", labels)
-    run_watch()
-    assert metric("resilops_pods_healed_total", labels) == before + 1
+def test_labeled_metrics_are_exposed_at_zero_before_events():
+    assert REGISTRY.get_sample_value(
+        "resilops_rule_evaluations_total",
+        {"result": "state_error"},
+    ) == 0.0
+    assert REGISTRY.get_sample_value(
+        "resilops_errors_total",
+        {"operation": "restart_deployment"},
+    ) == 0.0
+    assert REGISTRY.get_sample_value(
+        "resilops_pods_stuck_reported_total",
+        {"reason": "ImagePullBackOff"},
+    ) == 0.0
 
 
-def test_dry_run_is_not_counted(monkeypatch, events):
-    monkeypatch.setattr(handlers, "DRY_RUN", True)
-    install(monkeypatch, FakeApi())
-    labels = {"namespace": "default"}
-    before = metric("resilops_pods_healed_total", labels)
-    run_watch()
-    assert metric("resilops_pods_healed_total", labels) == before
+def test_load_state_returns_empty_when_configmap_missing():
+    assert handlers.load_state(FakeCoreApi(data=None)) == ({}, {})
 
 
-def test_failed_delete_counts_an_error(monkeypatch, events):
-    api = FakeApi(delete_error=ApiException(status=500, reason="boom"))
+def test_load_state_reads_legacy_cooldown_and_prunes(monkeypatch):
+    monkeypatch.setattr(handlers, "time", SimpleNamespace(time=lambda: 1000.0))
+    data = {
+        "old": str(1000.0 - handlers.COOLDOWN_SECONDS - 1),
+        "new": "990.0",
+    }
+    assert handlers.load_state(FakeCoreApi(data=data)) == ({"new": 990.0}, {})
+
+
+def test_load_state_reads_restart_history(monkeypatch):
+    monkeypatch.setattr(handlers, "time", SimpleNamespace(time=lambda: 1000.0))
+    state = {
+        "cooldowns": {"deployment-1": 990},
+        "restart_observations": {"pod-1.app": {"count": 6, "timestamps": [300, 999]}},
+    }
+    api = FakeCoreApi(data={handlers.STATE_KEY: json.dumps(state)})
+    cooldowns, observations = handlers.load_state(api)
+    assert cooldowns == {"deployment-1": 990.0}
+    assert observations == {"pod-1.app": {"count": 6, "timestamps": [999.0]}}
+
+
+def test_save_state_creates_configmap_when_missing():
+    api = FakeCoreApi(data=None)
+    handlers.save_state(api, {"deployment-1": 1.5}, {"pod-1.app": {"count": 6, "timestamps": [1.5]}})
+    assert api.created == 1
+    assert json.loads(api.data[handlers.STATE_KEY]) == {
+        "cooldowns": {"deployment-1": 1.5},
+        "restart_observations": {"pod-1.app": {"count": 6, "timestamps": [1.5]}},
+    }
+
+
+def test_save_state_replaces_existing_configmap():
+    api = FakeCoreApi(data={handlers.STATE_KEY: "{}"})
+    handlers.save_state(api, {"deployment-1": 1.5}, {})
+    assert api.replaced == 1
+    assert api.replaced_resource_version == "resource-version-1"
+    assert json.loads(api.data[handlers.STATE_KEY])["cooldowns"] == {"deployment-1": 1.5}
+
+
+def test_ensure_state_loaded_retries_after_transient_failure(monkeypatch):
+    monkeypatch.setattr(handlers, "time", SimpleNamespace(time=lambda: 1001.0))
+    api = FakeCoreApi(read_error=ApiException(status=500, reason="boom"))
     install(monkeypatch, api)
-    before = metric("resilops_delete_errors_total")
+    logger = FakeLogger()
+
+    assert handlers.ensure_state_loaded(logger) is False
+    assert handlers._state_loaded is False
+
+    api.read_error = None
+    api.data = {handlers.STATE_KEY: '{"cooldowns":{"deployment-1":1000},"restart_observations":{}}'}
+    assert handlers.ensure_state_loaded(logger) is True
+    assert handlers._state_loaded is True
+    assert handlers._last_action == {"deployment-1": 1000.0}
+    assert len([r for r in logger.records if r[0] == "error"]) == 1
+
+
+def test_startup_loads_persisted_state(monkeypatch):
+    api = FakeCoreApi(
+        data={
+            handlers.STATE_KEY: json.dumps(
+                {"cooldowns": {"deployment-1": time.time()}, "restart_observations": {}}
+            )
+        }
+    )
+    install(monkeypatch, api)
+    config_loads = []
+    monkeypatch.setattr(handlers.config, "load_incluster_config", lambda: config_loads.append(True))
+    monkeypatch.setattr(handlers, "start_http_server", lambda port: None)
+
+    handlers.start_metrics(logger=FakeLogger())
+
+    assert config_loads == [True]
+    assert handlers._state_loaded is True
+    assert "deployment-1" in handlers._last_action
+
+
+def test_watch_retries_state_load_before_acting(monkeypatch, events):
+    core_api = FakeCoreApi(read_error=ApiException(status=500, reason="temporary"))
+    apps_api = FakeAppsApi()
+    install(monkeypatch, core_api, apps_api)
+
     run_watch()
-    assert metric("resilops_delete_errors_total") == before + 1
+    assert apps_api.patches == []
+    assert handlers._state_loaded is False
+
+    core_api.read_error = None
+    core_api.data = {
+        handlers.STATE_KEY: json.dumps(
+            {
+                "cooldowns": {},
+                "restart_observations": {
+                    "pod-1.app": {"count": 0, "timestamps": []},
+                },
+            }
+        )
+    }
+    run_watch()
+
+    assert handlers._state_loaded is True
+    assert len(apps_api.patches) == 1
 
 
-def test_stuck_pods_are_counted_once(monkeypatch, events):
-    install(monkeypatch, FakeApi())
+def test_ensure_state_loaded_only_reads_once(monkeypatch):
+    monkeypatch.setattr(handlers, "time", SimpleNamespace(time=lambda: 1001.0))
+    api = FakeCoreApi(data={handlers.STATE_KEY: '{"cooldowns":{"deployment-1":1000}}'})
+    install(monkeypatch, api)
+    assert handlers.ensure_state_loaded(FakeLogger()) is True
+    api.data = {handlers.STATE_KEY: '{"cooldowns":{"deployment-2":1000}}'}
+    assert handlers.ensure_state_loaded(FakeLogger()) is True
+    assert set(handlers._last_action) == {"deployment-1"}
+
+
+def test_resolve_deployment_rejects_stale_replicaset():
+    api = FakeAppsApi(replica_set_uid="replaced-rs")
+    assert handlers.resolve_deployment(api, "default", OWNED_POD) is None
+
+
+def test_resolve_deployment_requires_deployment_opt_in():
+    api = FakeAppsApi(opt_in=False)
+    assert handlers.resolve_deployment(api, "default", OWNED_POD) is None
+
+
+def test_watch_restarts_deployment_and_persists_state(monkeypatch, events):
+    core_api = FakeCoreApi()
+    apps_api = FakeAppsApi()
+    install(monkeypatch, core_api, apps_api)
+
+    run_crash_after_baseline(core_api, apps_api=apps_api)
+
+    assert len(apps_api.patches) == 1
+    name, namespace, body = apps_api.patches[0]
+    assert (name, namespace) == ("crasher", "default")
+    assert handlers.RESTART_ANNOTATION in body["spec"]["template"]["metadata"]["annotations"]
+    assert "deployment-1" in handlers._last_action
+    assert events[0]["reason"] == "DeploymentRestarted"
+    assert events[0]["type"] == "Warning"
+
+
+def test_watch_dry_run_does_not_patch_or_count_a_restart(monkeypatch, events):
+    monkeypatch.setattr(handlers, "DRY_RUN", True)
+    core_api = FakeCoreApi()
+    apps_api = FakeAppsApi()
+    install(monkeypatch, core_api, apps_api)
+    labels = {"namespace": "default"}
+    before = metric("resilops_deployments_restarted_total", labels)
+
+    run_crash_after_baseline(core_api, apps_api=apps_api)
+
+    assert apps_api.patches == []
+    assert events == []
+    assert handlers._last_action == {}
+    assert metric("resilops_deployments_restarted_total", labels) == before
+
+
+def test_watch_failed_restart_increments_error_metric(monkeypatch, events):
+    core_api = FakeCoreApi()
+    apps_api = FakeAppsApi(patch_error=ApiException(status=500, reason="boom"))
+    install(monkeypatch, core_api, apps_api)
+    before = metric("resilops_errors_total", {"operation": "restart_deployment"})
+
+    logger = run_crash_after_baseline(core_api, apps_api=apps_api)
+
+    assert apps_api.patches == []
+    assert events == []
+    assert handlers._last_action == {}
+    assert metric("resilops_errors_total", {"operation": "restart_deployment"}) == before + 1
+    assert "error" in logger.levels()
+
+
+def test_watch_respects_persisted_deployment_cooldown(monkeypatch, events):
+    cooldown_timestamp = time.time()
+    core_api = FakeCoreApi(
+        data={
+            handlers.STATE_KEY: json.dumps(
+                {
+                    "cooldowns": {"deployment-1": cooldown_timestamp},
+                    "restart_observations": {
+                        "pod-1.app": {
+                            "count": 6,
+                            "timestamps": [cooldown_timestamp] * handlers.RESTART_THRESHOLD,
+                        }
+                    },
+                }
+            )
+        }
+    )
+    apps_api = FakeAppsApi()
+    install(monkeypatch, core_api, apps_api)
+
+    logger = run_watch(status=CRASH)
+
+    assert apps_api.patches == []
+    assert events == []
+    assert handlers._last_action == {"deployment-1": cooldown_timestamp}
+    assert any("Deployment is in cooldown" in message for _, message in logger.records)
+
+
+def test_watch_does_not_act_without_opt_in(monkeypatch, events):
+    core_api = FakeCoreApi()
+    apps_api = FakeAppsApi()
+    install(monkeypatch, core_api, apps_api)
+    meta = {**OWNED_POD, "annotations": {}}
+
+    run_watch(meta=meta)
+
+    assert apps_api.patches == []
+    assert events == []
+    assert handlers._state_loaded is False
+
+
+def test_watch_reports_stuck_pod_once(monkeypatch, events):
+    core_api = FakeCoreApi()
+    apps_api = FakeAppsApi()
+    install(monkeypatch, core_api, apps_api)
     labels = {"reason": "ImagePullBackOff"}
     before = metric("resilops_pods_stuck_reported_total", labels)
+
     run_watch(status=STUCK)
     run_watch(status=STUCK)
+
+    assert apps_api.patches == []
+    assert len(events) == 1
+    assert events[0]["reason"] == "PodStuck"
     assert metric("resilops_pods_stuck_reported_total", labels) == before + 1
 
 
-def test_cooldown_gauge_counts_only_active_owners():
+def test_rule_evaluation_counter_counts_pod_events(monkeypatch):
+    core_api = FakeCoreApi()
+    install(monkeypatch, core_api)
+    before = metric("resilops_rule_evaluations_total", {"result": "ignore"})
+
+    run_watch(meta={**OWNED_POD, "annotations": {}}, status=BASELINE)
+
+    assert metric("resilops_rule_evaluations_total", {"result": "ignore"}) == before + 1
+
+
+def test_cooldown_gauge_counts_only_active_deployments():
     handlers._last_action["fresh"] = time.time()
     handlers._last_action["expired"] = time.time() - handlers.COOLDOWN_SECONDS - 1
     assert metric("resilops_cooldown_owners") == 1
