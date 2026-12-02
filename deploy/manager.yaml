@@ -10,9 +10,10 @@ metadata:
   namespace: resilops-system
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
+kind: Role
 metadata:
-  name: resilops-controller
+  name: resilops-controller-workloads
+  namespace: default
 rules:
   - apiGroups: [""]
     resources: [pods]
@@ -20,29 +21,6 @@ rules:
   - apiGroups: ["apps"]
     resources: [replicasets]
     verbs: [get]
-  - apiGroups: [apiextensions.k8s.io]
-    resources: [customresourcedefinitions]
-    verbs: [list, watch]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: resilops-controller
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: resilops-controller
-subjects:
-  - kind: ServiceAccount
-    name: resilops-controller
-    namespace: resilops-system
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: resilops-controller-workloads
-  namespace: default
-rules:
   - apiGroups: ["apps"]
     resources: [deployments]
     verbs: [get, patch]
@@ -115,14 +93,14 @@ spec:
           image: resilops:dev
           imagePullPolicy: IfNotPresent
           env:
+            - name: RESILOPS_TARGET_NAMESPACES
+              value: "default"
             - name: RESILOPS_RESTART_THRESHOLD
               value: "5"
             - name: RESILOPS_RESTART_WINDOW_SECONDS
               value: "600"
             - name: RESILOPS_COOLDOWN_SECONDS
               value: "300"
-            - name: RESILOPS_TARGET_NAMESPACES
-              value: "default"
             - name: RESILOPS_DRY_RUN
               value: "false"
             - name: RESILOPS_NAMESPACE
@@ -157,6 +135,31 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: resilops-controller-ingress
+  namespace: resilops-system
+spec:
+  podSelector:
+    matchLabels:
+      app: resilops-controller
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app: prometheus
+      ports:
+        - protocol: TCP
+          port: 8000
+    - ports:
+        - protocol: TCP
+          port: 8080
 ---
 apiVersion: v1
 kind: Service

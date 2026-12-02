@@ -67,8 +67,9 @@ COOLDOWN_OWNERS.set_function(
 
 
 @kopf.on.startup()
-def start_metrics(**_):
+def start_metrics(logger, **_):
     start_http_server(int(os.environ.get("RESILOPS_METRICS_PORT", "8000")))
+    ensure_state_loaded(logger)
 
 
 @dataclass(frozen=True)

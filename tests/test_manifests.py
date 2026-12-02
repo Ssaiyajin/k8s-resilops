@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import yaml
@@ -6,6 +7,7 @@ import yaml
 ROOT = Path(__file__).parent.parent
 DEPLOY = ROOT / "deploy"
 HANDLERS = ROOT / "src" / "resilops" / "handlers.py"
+WORKFLOW = ROOT / ".github" / "workflows" / "pipeline.yml"
 
 
 def load(name):
@@ -31,13 +33,12 @@ def test_manager_manifest_parses():
     assert kinds == [
         "Namespace",
         "ServiceAccount",
-        "ClusterRole",
-        "ClusterRoleBinding",
         "Role",
         "RoleBinding",
         "Role",
         "RoleBinding",
         "Deployment",
+        "NetworkPolicy",
         "Service",
     ]
 
@@ -52,14 +53,28 @@ def test_controller_container_is_hardened():
 
 def test_workload_write_permissions_are_namespace_scoped():
     docs = load("manager.yaml")
-    cluster_role = find(docs, "ClusterRole", "resilops-controller")
-    assert all("deployments" not in rule["resources"] for rule in cluster_role["rules"])
-    assert all("delete" not in rule["verbs"] for rule in cluster_role["rules"])
-
     role = find(docs, "Role", "resilops-controller-workloads")
     assert role["metadata"]["namespace"] == "default"
-    deployment_rule = next(rule for rule in role["rules"] if "deployments" in rule["resources"])
-    assert deployment_rule["verbs"] == ["get", "patch"]
+    assert {
+        tuple(rule["resources"]): (rule["apiGroups"], rule["verbs"])
+        for rule in role["rules"]
+    } == {
+        ("pods",): ([""], ["get", "list", "watch"]),
+        ("replicasets",): (["apps"], ["get"]),
+        ("deployments",): (["apps"], ["get", "patch"]),
+        ("events",): ([""], ["create", "patch"]),
+    }
+
+    assert not any(doc["kind"] == "ClusterRole" for doc in docs)
+    assert not any(doc["kind"] == "ClusterRoleBinding" for doc in docs)
+
+
+def test_controller_metrics_ingress_is_limited_to_prometheus():
+    policy = find(load("manager.yaml"), "NetworkPolicy", "resilops-controller-ingress")
+    metrics_rule = next(rule for rule in policy["spec"]["ingress"] if rule["ports"][0]["port"] == 8000)
+    source = metrics_rule["from"][0]
+    assert source["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"] == "monitoring"
+    assert source["podSelector"]["matchLabels"] == {"app": "prometheus"}
 
 
 def test_metrics_service_points_at_the_metrics_port():
@@ -86,7 +101,28 @@ def test_monitoring_manifest_parses():
         "ConfigMap",
         "Deployment",
         "Service",
+        "NetworkPolicy",
     ]
+
+
+def test_grafana_requires_secret_password_and_disables_anonymous_access():
+    deployment = find(load("monitoring.yaml"), "Deployment", "grafana")
+    container = deployment["spec"]["template"]["spec"]["containers"][0]
+    env = {item["name"]: item for item in container["env"]}
+    assert env["GF_AUTH_ANONYMOUS_ENABLED"]["value"] == "false"
+    assert env["GF_SECURITY_ADMIN_PASSWORD"]["valueFrom"]["secretKeyRef"] == {
+        "name": "grafana-admin",
+        "key": "password",
+    }
+    assert not any("admin:admin" in str(item) for item in container["env"])
+
+
+def test_monitoring_ingress_is_limited_to_its_namespace():
+    policy = find(load("monitoring.yaml"), "NetworkPolicy", "monitoring-ingress")
+    assert policy["spec"]["policyTypes"] == ["Ingress"]
+    assert policy["spec"]["ingress"][0]["from"][0]["namespaceSelector"]["matchLabels"] == {
+        "kubernetes.io/metadata.name": "monitoring"
+    }
 
 
 def test_prometheus_scrapes_the_controller_service():
@@ -146,3 +182,48 @@ def test_example_workloads_have_the_labels_ci_selects_on():
         assert deployment["spec"]["template"]["metadata"]["annotations"] == {
             "resilops.io/enabled": "true"
         }
+
+
+def test_runtime_images_are_pinned_to_digests():
+    manager = find(load("manager.yaml"), "Deployment", "resilops-controller")
+    assert manager["spec"]["template"]["spec"]["containers"][0]["image"] == "resilops:dev"
+
+    monitoring = load("monitoring.yaml")
+    for deployment_name in ("prometheus", "grafana"):
+        deployment = find(monitoring, "Deployment", deployment_name)
+        image = deployment["spec"]["template"]["spec"]["containers"][0]["image"]
+        assert "@sha256:" in image
+
+    crasher = yaml.safe_load((ROOT / "examples" / "crasher.yaml").read_text())
+    image = crasher["spec"]["template"]["spec"]["containers"][0]["image"]
+    assert "@sha256:" in image
+
+
+def test_python_dependency_lock_uses_hashes():
+    runtime_lock = (ROOT / "requirements.lock").read_text()
+    dev_lock = (ROOT / "requirements-dev.lock").read_text()
+    assert "--hash=sha256:" in runtime_lock
+    assert "--hash=sha256:" in dev_lock
+    assert "pytest==" not in runtime_lock.lower()
+    assert "pytest==9.2.0" in dev_lock.lower()
+
+
+def test_ci_actions_are_pinned_and_image_provenance_is_attested():
+    workflow = WORKFLOW.read_text()
+    uses = re.findall(r"^\s+uses:\s+([^\s#]+)", workflow, re.MULTILINE)
+    assert uses
+    assert all(re.search(r"@[0-9a-f]{40}$", action) for action in uses)
+    assert "actions/attest-build-provenance@" in workflow
+    assert "attestations: write" in workflow
+    assert "ignore-unfixed: false" in workflow
+    assert "severity: LOW,MEDIUM,HIGH,CRITICAL" in workflow
+    assert "type=sha,format=long" in workflow
+    assert "value=latest" not in workflow
+    assert "value=dev" not in workflow
+
+
+def test_controller_image_uses_digest_and_hash_locked_requirements():
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    assert re.search(r"^FROM\s+\S+@sha256:[0-9a-f]{64}$", dockerfile, re.MULTILINE)
+    assert "pip install --no-cache-dir --require-hashes -r requirements.lock" in dockerfile
+    assert '"--namespace", "default"' in dockerfile

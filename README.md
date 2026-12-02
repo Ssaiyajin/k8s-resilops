@@ -58,7 +58,7 @@ kubectl get events -A --field-selector reason=PodStuck
 
 Cooldown timestamps and restart observations are stored in a ConfigMap (`resilops-state` in the controller's namespace), so they survive controller restarts. If the initial ConfigMap read fails, the controller logs the failure and retries on a later pod event without taking action.
 
-The controller runs as a non-root user with a read-only filesystem, no extra Linux capabilities, resource requests and a memory limit, and a liveness probe on `/healthz`. It reads pods cluster-wide, but by default only has Deployment patch access in the `default` namespace. Add the workload Role and RoleBinding in any additional target namespace and update `RESILOPS_TARGET_NAMESPACES` to extend its write scope.
+The controller runs as a non-root user with a read-only filesystem, no extra Linux capabilities, resource requests and a memory limit, and a liveness probe on `/healthz`. Its service account can watch pods and read ReplicaSets only in `default`, and can patch Deployments only in that namespace. The controller metrics port accepts traffic only from Prometheus in the `monitoring` namespace; the health endpoint is separate.
 
 ## Metrics
 
@@ -74,20 +74,22 @@ The controller serves Prometheus metrics on port 8000 at `/metrics`. Dry-run act
 
 ## Monitoring
 
-`deploy/monitoring.yaml` deploys Prometheus and Grafana into a `monitoring` namespace. Prometheus scrapes the controller every 5 seconds through the `resilops-controller-metrics` Service. Grafana loads a Prometheus datasource and a dashboard called "resilops controller" on startup, with no clicks needed.
+`deploy/monitoring.yaml` deploys Prometheus and Grafana into a `monitoring` namespace. Prometheus scrapes the controller every 5 seconds through the `resilops-controller-metrics` Service. Grafana loads a Prometheus datasource and a dashboard called "resilops controller" on startup, with no clicks needed. Both services have namespace-scoped ingress policies; use a CNI plugin that enforces Kubernetes NetworkPolicies.
 
 ```
+kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n monitoring create secret generic grafana-admin --from-literal=password='<generate-a-unique-password>'
 kubectl apply -f deploy/monitoring.yaml
 kubectl -n monitoring port-forward svc/grafana 3000:3000
 ```
 
-Open http://localhost:3000 and look for the dashboard "resilops controller". Anyone can view it without logging in. The admin login is the Grafana default (`admin` / `admin`).
+Open http://localhost:3000 and sign in as `resilops-admin`. The password is supplied through the `grafana-admin` Secret and is never stored in the repository. To retrieve it from the cluster, use `kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.password}' | base64 -d`. Anonymous access is disabled.
 
 ![Historical screenshot of the resilops Grafana dashboard from an earlier controller version](docs/dashboard.png)
 
-The screenshot predates the Deployment-restart metrics in this release; the dashboard manifest contains the current panels.
+The screenshot predates the Deployment-restart metrics and authenticated Grafana setup; the dashboard manifest contains the current panels.
 
-This setup is meant for demos and development. Anonymous viewing and the default admin login are fine behind `kubectl port-forward`, but do not expose Grafana to the internet like this. Both Prometheus and Grafana keep their data in an `emptyDir`, so history is lost when their pods restart.
+This setup is intended for demos and development. Both Prometheus and Grafana keep their data in an `emptyDir`, so history is lost when their pods restart. For production, provision durable storage, backups, secret rotation, external TLS/authentication, and alerting. NetworkPolicy enforcement and node access for health probes depend on the cluster's CNI.
 
 ## Configuration
 
@@ -95,7 +97,7 @@ Settings are environment variables, set in `deploy/manager.yaml`.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `RESILOPS_TARGET_NAMESPACES` | `default` | Comma-separated namespaces where opted-in workloads can be restarted |
+| `RESILOPS_TARGET_NAMESPACES` | `default` | Namespaces that the controller is configured to act in; its watched namespaces and RoleBindings must match |
 | `RESILOPS_RESTART_THRESHOLD` | `5` | Restart-count increases required; the rule acts only when the count is greater |
 | `RESILOPS_RESTART_WINDOW_SECONDS` | `600` | Rolling restart observation window |
 | `RESILOPS_COOLDOWN_SECONDS` | `300` | Minimum time between restarts of the same Deployment |
@@ -121,7 +123,7 @@ Dockerfile                 controller image
 ## Run the tests
 
 ```
-pip install -r requirements.txt
+pip install --require-hashes -r requirements-dev.lock
 python -m pytest -v
 ```
 
@@ -141,20 +143,25 @@ kubectl -n resilops-system logs deployment/resilops-controller -f
 
 After the crash-looping pod records more than five restarts within ten minutes, the log shows `restarted Deployment crasher` and Kubernetes starts a new rollout. To see a pod that is reported but not restarted, apply `examples/bad-image.yaml` and look for the `PodStuck` Event.
 
-To add the metrics dashboard:
+To add the metrics dashboard, first create a unique Grafana password Secret as shown above:
 
 ```
 kubectl apply -f deploy/monitoring.yaml
 kubectl -n monitoring port-forward svc/grafana 3000:3000
 ```
 
-To use the published image instead of building it yourself, skip the `docker build` and `kind load` lines, and point the Deployment at the registry image after applying the manifest:
+For local development, the controller watches only `default`. Supporting another workload namespace requires a namespaced Role and RoleBinding granting pod watch, ReplicaSet read, and Deployment patch access, adding another `--namespace <name>` argument to the controller command, and adding the namespace to `RESILOPS_TARGET_NAMESPACES`. Do not grant cluster-wide write access.
+
+To use the published image instead of building it yourself, select the image digest produced by the publish workflow and set the Deployment image to `ghcr.io/ssaiyajin/k8s-resilops@sha256:<digest>` after applying the manifest. The workflow publishes a build provenance attestation; verify it with GitHub CLI before deploying.
+
+Replace `<digest>` below with the digest shown in the workflow summary.
 
 ```
-kubectl -n resilops-system set image deployment/resilops-controller controller=ghcr.io/ssaiyajin/k8s-resilops:latest
+gh attestation verify oci://ghcr.io/Ssaiyajin/k8s-resilops@sha256:<digest> --repo Ssaiyajin/k8s-resilops --signer-workflow Ssaiyajin/k8s-resilops/.github/workflows/pipeline.yml
+kubectl -n resilops-system set image deployment/resilops-controller controller=ghcr.io/ssaiyajin/k8s-resilops@sha256:<digest>
 ```
 
-The pod shows an image error for a few seconds until this runs, because the manifest names the local `resilops:dev` image that CI uses.
+The pod shows an image error until this runs, because the manifest names the local `resilops:dev` image used by CI.
 
 Clean up with:
 
@@ -172,8 +179,8 @@ The GitHub Actions pipeline has four jobs:
 
 1. `test` runs the unit tests.
 2. `e2e` creates a kind cluster, builds and loads the image, deploys the controller, and starts an opted-in crash-looping workload. It checks that the Deployment template changes, a new ReplicaSet pod is created, the Event is recorded, and the metrics endpoint reports the restart. It then deploys Prometheus and Grafana, and checks that Prometheus scraped the counter and that Grafana loaded the datasource and dashboard. Finally it checks that cooldown state loads after a controller restart and that a pod with a bad image is reported but left alone.
-3. `scan` runs after `e2e`. It builds the image and scans it with Trivy, and fails on fixable HIGH or CRITICAL vulnerabilities.
-4. `publish` pushes the controller image to GitHub Container Registry after the other jobs pass. Pushes to `main` publish `latest`; pushes to `Dev` publish `dev`; version tags publish the matching version tag. Every publish also gets a tag with the commit hash.
+3. `scan` runs after `e2e`. It builds the image and scans it with Trivy, failing on LOW, MEDIUM, HIGH, and CRITICAL findings, including unfixed findings.
+4. `publish` pushes the controller image to GitHub Container Registry after the other jobs pass. Each image is tagged with the full source commit SHA and has a GitHub build provenance attestation. Workflow actions are pinned to commit SHAs, runtime images are pinned by digest, and Python dependencies are hash-locked. The runtime lock excludes test-only dependencies.
 
 ## Limitations
 

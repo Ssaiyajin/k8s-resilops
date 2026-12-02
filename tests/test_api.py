@@ -221,6 +221,23 @@ def test_ensure_state_loaded_retries_after_transient_failure(monkeypatch):
     assert len([r for r in logger.records if r[0] == "error"]) == 1
 
 
+def test_startup_loads_persisted_state(monkeypatch):
+    api = FakeCoreApi(
+        data={
+            handlers.STATE_KEY: json.dumps(
+                {"cooldowns": {"deployment-1": time.time()}, "restart_observations": {}}
+            )
+        }
+    )
+    install(monkeypatch, api)
+    monkeypatch.setattr(handlers, "start_http_server", lambda port: None)
+
+    handlers.start_metrics(logger=FakeLogger())
+
+    assert handlers._state_loaded is True
+    assert "deployment-1" in handlers._last_action
+
+
 def test_watch_retries_state_load_before_acting(monkeypatch, events):
     core_api = FakeCoreApi(read_error=ApiException(status=500, reason="temporary"))
     apps_api = FakeAppsApi()

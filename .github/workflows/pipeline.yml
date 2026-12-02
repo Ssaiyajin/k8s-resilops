@@ -18,12 +18,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.14"
           cache: pip
-      - run: pip install -r requirements.txt
+      - run: pip install --require-hashes -r requirements-dev.lock
       - run: python -m pytest -v
 
   e2e:
@@ -31,10 +31,10 @@ jobs:
     needs: test
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Create kind cluster
-        uses: helm/kind-action@v1
+        uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
         with:
           cluster_name: resilops
 
@@ -116,6 +116,12 @@ jobs:
 
       - name: Deploy Prometheus and Grafana
         run: |
+          kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
+          GRAFANA_PASSWORD="$(openssl rand -base64 32)"
+          echo "::add-mask::$GRAFANA_PASSWORD"
+          echo "GRAFANA_PASSWORD=$GRAFANA_PASSWORD" >> "$GITHUB_ENV"
+          kubectl -n monitoring create secret generic grafana-admin \
+            --from-literal=password="$GRAFANA_PASSWORD"
           kubectl apply -f deploy/monitoring.yaml
           kubectl -n monitoring rollout status deployment/prometheus --timeout=180s
           kubectl -n monitoring rollout status deployment/grafana --timeout=180s
@@ -144,15 +150,15 @@ jobs:
           trap 'kill $PF' EXIT
           for i in $(seq 1 24); do
             if curl -sf localhost:3000/api/health | jq -e '.database == "ok"' > /dev/null \
-              && curl -sf -u admin:admin 'localhost:3000/api/search?query=resilops' | jq -e 'any(.[]; .title == "resilops controller")' > /dev/null; then
+              && curl -sf -u "resilops-admin:${GRAFANA_PASSWORD}" 'localhost:3000/api/search?query=resilops' | jq -e 'any(.[]; .title == "resilops controller")' > /dev/null; then
               echo "Grafana is up and the dashboard is loaded"
               break
             fi
             echo "attempt $i: waiting for Grafana"
             sleep 5
           done
-          curl -sf -u admin:admin localhost:3000/api/datasources/name/Prometheus | jq -e '.type == "prometheus"'
-          curl -sf -u admin:admin 'localhost:3000/api/search?query=resilops' | jq -e 'any(.[]; .title == "resilops controller")'
+          curl -sf -u "resilops-admin:${GRAFANA_PASSWORD}" localhost:3000/api/datasources/name/Prometheus | jq -e '.type == "prometheus"'
+          curl -sf -u "resilops-admin:${GRAFANA_PASSWORD}" 'localhost:3000/api/search?query=resilops' | jq -e 'any(.[]; .title == "resilops controller")'
 
       - name: Check the cooldown survives a controller restart
         run: |
@@ -160,7 +166,19 @@ jobs:
           kubectl -n resilops-system get configmap resilops-state -o json | jq -e '.data["state.json"] | fromjson | .cooldowns | length > 0'
           kubectl -n resilops-system rollout restart deployment/resilops-controller
           kubectl -n resilops-system rollout status deployment/resilops-controller --timeout=120s
-          kubectl -n resilops-system logs deployment/resilops-controller | grep "restored cooldown state"
+          for i in $(seq 1 24); do
+            LOGS=$(kubectl -n resilops-system logs deployment/resilops-controller)
+            if echo "$LOGS" | grep -q "restored cooldown state" \
+              && echo "$LOGS" | grep -q "Deployment is in cooldown"; then
+              echo "The restarted controller restored state and respected the cooldown"
+              break
+            fi
+            echo "attempt $i: waiting for state restoration and a cooldown decision"
+            sleep 5
+          done
+          LOGS=$(kubectl -n resilops-system logs deployment/resilops-controller)
+          echo "$LOGS" | grep "restored cooldown state"
+          echo "$LOGS" | grep "Deployment is in cooldown"
           AFTER=$(kubectl get deployment crasher -o jsonpath='{.spec.template.metadata.annotations.resilops\.io/restarted-at}')
           test "$BEFORE" = "$AFTER"
 
@@ -191,18 +209,18 @@ jobs:
     needs: e2e
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Build the controller image
         run: docker build -t resilops:scan .
 
       - name: Scan the image with Trivy
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
           image-ref: resilops:scan
           format: table
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
+          severity: LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: false
           exit-code: "1"
 
   publish:
@@ -213,28 +231,36 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
-            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/Dev' }}
-            type=ref,event=tag
-            type=sha
+            type=sha,format=long
 
-      - uses: docker/build-push-action@v6
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      - name: Record published image digest
+        run: |
+          echo "Published image: ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
