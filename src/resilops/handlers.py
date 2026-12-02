@@ -132,7 +132,7 @@ def decide(namespace, meta, status, recent_restarts):
             continue
         container = container_status["name"]
         restarts = recent_restarts.get(container, 0)
-        if restarts > RESTART_THRESHOLD:
+        if restarts >= RESTART_THRESHOLD:
             hit = container, restarts
             break
     if not hit:
@@ -242,6 +242,15 @@ def save_state(api, cooldowns, observations):
         metadata=client.V1ObjectMeta(name=STATE_NAME, namespace=STATE_NAMESPACE),
         data={STATE_KEY: json.dumps(payload, separators=(",", ":"))},
     )
+    try:
+        existing = api.read_namespaced_config_map(STATE_NAME, STATE_NAMESPACE)
+    except ApiException as exc:
+        if exc.status != 404:
+            raise
+        api.create_namespaced_config_map(STATE_NAMESPACE, body)
+        return
+
+    body.metadata.resource_version = existing.metadata.resource_version
     try:
         api.replace_namespaced_config_map(STATE_NAME, STATE_NAMESPACE, body)
     except ApiException as exc:

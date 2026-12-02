@@ -102,6 +102,7 @@ def test_monitoring_manifest_parses():
         "Deployment",
         "Service",
         "NetworkPolicy",
+        "NetworkPolicy",
     ]
 
 
@@ -118,11 +119,42 @@ def test_grafana_requires_secret_password_and_disables_anonymous_access():
 
 
 def test_monitoring_ingress_is_limited_to_its_namespace():
-    policy = find(load("monitoring.yaml"), "NetworkPolicy", "monitoring-ingress")
-    assert policy["spec"]["policyTypes"] == ["Ingress"]
-    assert policy["spec"]["ingress"][0]["from"][0]["namespaceSelector"]["matchLabels"] == {
+    docs = load("monitoring.yaml")
+    grafana_policy = find(docs, "NetworkPolicy", "monitoring-ingress")
+    assert grafana_policy["spec"]["policyTypes"] == ["Ingress"]
+    assert grafana_policy["spec"]["podSelector"]["matchLabels"] == {"app": "grafana"}
+    grafana_rule = grafana_policy["spec"]["ingress"][0]
+    assert grafana_rule["from"][0]["namespaceSelector"]["matchLabels"] == {
         "kubernetes.io/metadata.name": "monitoring"
     }
+    assert grafana_rule["ports"] == [{"protocol": "TCP", "port": 3000}]
+
+    prometheus_policy = find(docs, "NetworkPolicy", "prometheus-ingress")
+    assert prometheus_policy["spec"]["policyTypes"] == ["Ingress"]
+    assert prometheus_policy["spec"]["podSelector"]["matchLabels"] == {"app": "prometheus"}
+    prometheus_rule = prometheus_policy["spec"]["ingress"][0]
+    assert prometheus_rule["from"][0]["namespaceSelector"]["matchLabels"] == {
+        "kubernetes.io/metadata.name": "monitoring"
+    }
+    assert prometheus_rule["from"][0]["podSelector"]["matchLabels"] == {"app": "grafana"}
+    assert prometheus_rule["ports"] == [{"protocol": "TCP", "port": 9090}]
+
+
+def test_monitoring_containers_use_restricted_pod_and_container_security():
+    docs = load("monitoring.yaml")
+    for name in ("prometheus", "grafana"):
+        deployment = find(docs, "Deployment", name)
+        pod_spec = deployment["spec"]["template"]["spec"]
+        container = pod_spec["containers"][0]
+        assert pod_spec["automountServiceAccountToken"] is False
+        assert pod_spec["securityContext"]["runAsNonRoot"] is True
+        assert pod_spec["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault"
+        assert container["securityContext"]["allowPrivilegeEscalation"] is False
+        assert container["securityContext"]["readOnlyRootFilesystem"] is True
+        assert container["securityContext"]["capabilities"]["drop"] == ["ALL"]
+        assert "cpu" in container["resources"]["limits"]
+        assert "startupProbe" in container
+        assert "livenessProbe" in container
 
 
 def test_prometheus_scrapes_the_controller_service():

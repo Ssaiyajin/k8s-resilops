@@ -76,12 +76,22 @@ def test_ignores_terminating_pods():
     assert handlers.decide("default", meta, make_status("CrashLoopBackOff"), {"app": 6}).action == "ignore"
 
 
-def test_only_restarts_after_more_than_five_observed_restarts():
+def test_restarts_at_the_configured_observed_restart_threshold():
     status = make_status("CrashLoopBackOff", 6)
-    assert handlers.decide("default", meta_with_owner(), status, {"app": 5}).action == "ignore"
-    decision = handlers.decide("default", meta_with_owner(), status, {"app": 6})
+    assert handlers.decide(
+        "default",
+        meta_with_owner(),
+        status,
+        {"app": handlers.RESTART_THRESHOLD - 1},
+    ).action == "ignore"
+    decision = handlers.decide(
+        "default",
+        meta_with_owner(),
+        status,
+        {"app": handlers.RESTART_THRESHOLD},
+    )
     assert decision.action == "restart"
-    assert decision.restarts == 6
+    assert decision.restarts == handlers.RESTART_THRESHOLD
     assert decision.container == "app"
 
 
@@ -96,7 +106,7 @@ def test_restarts_for_a_qualifying_container_when_another_is_below_threshold():
         "default",
         meta_with_owner(),
         status,
-        {"sidecar": 2, "app": 6},
+        {"sidecar": 2, "app": handlers.RESTART_THRESHOLD},
     )
     assert decision.action == "restart"
     assert decision.container == "app"

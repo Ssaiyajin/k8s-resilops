@@ -57,13 +57,17 @@ class FakeCoreApi:
         self.write_error = write_error
         self.created = 0
         self.replaced = 0
+        self.replaced_resource_version = None
 
     def read_namespaced_config_map(self, name, namespace):
         if self.read_error:
             raise self.read_error
         if self.data is None:
             raise ApiException(status=404, reason="Not Found")
-        return SimpleNamespace(data=dict(self.data))
+        return SimpleNamespace(
+            data=dict(self.data),
+            metadata=SimpleNamespace(resource_version="resource-version-1"),
+        )
 
     def replace_namespaced_config_map(self, name, namespace, body):
         if self.write_error:
@@ -71,6 +75,7 @@ class FakeCoreApi:
         if self.data is None:
             raise ApiException(status=404, reason="Not Found")
         self.data = dict(body.data)
+        self.replaced_resource_version = body.metadata.resource_version
         self.replaced += 1
 
     def create_namespaced_config_map(self, namespace, body):
@@ -201,6 +206,7 @@ def test_save_state_replaces_existing_configmap():
     api = FakeCoreApi(data={handlers.STATE_KEY: "{}"})
     handlers.save_state(api, {"deployment-1": 1.5}, {})
     assert api.replaced == 1
+    assert api.replaced_resource_version == "resource-version-1"
     assert json.loads(api.data[handlers.STATE_KEY])["cooldowns"] == {"deployment-1": 1.5}
 
 

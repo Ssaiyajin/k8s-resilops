@@ -1,5 +1,5 @@
 # A workload that crashes on purpose. The controller restarts this Deployment
-# after its opted-in pod records more than five restarts within ten minutes.
+# after its opted-in pod records at least five restarts within ten minutes.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

@@ -35,14 +35,14 @@ A Deployment is restarted only when all of these are true:
 - the pod is in a configured target namespace (`default` by default, excluding `kube-system` and `local-path-storage`)
 - the pod template has the annotation `resilops.io/enabled: "true"`
 - a container is in `CrashLoopBackOff`
-- more than 5 restart-count increases have been observed within 10 minutes
+- at least 5 restart-count increases have been observed within 10 minutes
 - the pod is owned by a current ReplicaSet which is owned by an opted-in Deployment
 - the Deployment has not been restarted in the last 5 minutes (cooldown)
 - the pod is not already terminating
 
 The controller patches `resilops.io/restarted-at` on the Deployment's pod template, triggering a normal Kubernetes rollout. It checks the opt-in annotation on both the pod and Deployment template.
 
-Restart counts are cumulative, not timestamped. On first seeing a pod, the controller records its current count as a baseline and counts subsequent increases; persisted observations survive controller restarts. This avoids treating old restarts as recent, but a pod already crash-looping before its first observation must accrue six additional observed restarts before it qualifies.
+Restart counts are cumulative, not timestamped. On first seeing a pod, the controller records its current count as a baseline and counts subsequent increases; persisted observations survive controller restarts. This avoids treating old restarts as recent, but a pod already crash-looping before its first observation must accrue the configured number of additional observed restarts before it qualifies.
 
 When the controller restarts a Deployment, it records a Warning Event with the reason `DeploymentRestarted`:
 
@@ -98,7 +98,7 @@ Settings are environment variables, set in `deploy/manager.yaml`.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `RESILOPS_TARGET_NAMESPACES` | `default` | Namespaces that the controller is configured to act in; its watched namespaces and RoleBindings must match |
-| `RESILOPS_RESTART_THRESHOLD` | `5` | Restart-count increases required; the rule acts only when the count is greater |
+| `RESILOPS_RESTART_THRESHOLD` | `5` | Minimum restart-count increases required within the observation window |
 | `RESILOPS_RESTART_WINDOW_SECONDS` | `600` | Rolling restart observation window |
 | `RESILOPS_COOLDOWN_SECONDS` | `300` | Minimum time between restarts of the same Deployment |
 | `RESILOPS_IGNORED_NAMESPACES` | `kube-system,local-path-storage` | Comma-separated namespaces to skip |
@@ -141,7 +141,7 @@ kubectl apply -f examples/crasher.yaml
 kubectl -n resilops-system logs deployment/resilops-controller -f
 ```
 
-After the crash-looping pod records more than five restarts within ten minutes, the log shows `restarted Deployment crasher` and Kubernetes starts a new rollout. To see a pod that is reported but not restarted, apply `examples/bad-image.yaml` and look for the `PodStuck` Event.
+After the crash-looping pod records at least five restarts within ten minutes, the log shows `restarted Deployment crasher` and Kubernetes starts a new rollout. To see a pod that is reported but not restarted, apply `examples/bad-image.yaml` and look for the `PodStuck` Event.
 
 To add the metrics dashboard, first create a unique Grafana password Secret as shown above:
 
