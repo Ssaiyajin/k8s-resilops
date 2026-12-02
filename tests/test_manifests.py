@@ -221,6 +221,7 @@ def test_dashboard_is_valid_and_uses_the_datasource():
         "Controller errors",
         "Stuck pods reported",
     }.issubset({panel["title"] for panel in panels})
+    assert '.title == "' + overview["title"] + '"' in WORKFLOW.read_text()
     for panel in panels:
         assert panel["datasource"]["uid"] == uid
 

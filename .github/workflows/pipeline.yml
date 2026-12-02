@@ -153,7 +153,7 @@ jobs:
           trap 'kill $PF' EXIT
           for i in $(seq 1 24); do
             if curl -sf localhost:3000/api/health | jq -e '.database == "ok"' > /dev/null \
-              && curl -sf -u "resilops-admin:${GRAFANA_PASSWORD}" 'localhost:3000/api/search?query=resilops' | jq -e 'any(.[]; .title == "resilops controller")' > /dev/null; then
+              && curl -sf -u "resilops-admin:${GRAFANA_PASSWORD}" 'localhost:3000/api/search?query=resilops' | jq -e 'any(.[]; .title == "ResilOps | Recovery Overview")' > /dev/null; then
               echo "Grafana is up and the dashboard is loaded"
               break
             fi
@@ -161,7 +161,7 @@ jobs:
             sleep 5
           done
           curl -sf -u "resilops-admin:${GRAFANA_PASSWORD}" localhost:3000/api/datasources/name/Prometheus | jq -e '.type == "prometheus"'
-          curl -sf -u "resilops-admin:${GRAFANA_PASSWORD}" 'localhost:3000/api/search?query=resilops' | jq -e 'any(.[]; .title == "resilops controller")'
+          curl -sf -u "resilops-admin:${GRAFANA_PASSWORD}" 'localhost:3000/api/search?query=resilops' | jq -e 'any(.[]; .title == "ResilOps | Recovery Overview")'
 
       - name: Check the cooldown survives a controller restart
         run: |
