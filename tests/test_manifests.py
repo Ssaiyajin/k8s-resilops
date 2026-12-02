@@ -33,6 +33,8 @@ def test_manager_manifest_parses():
     assert kinds == [
         "Namespace",
         "ServiceAccount",
+        "ClusterRole",
+        "ClusterRoleBinding",
         "Role",
         "RoleBinding",
         "Role",
@@ -65,8 +67,32 @@ def test_workload_write_permissions_are_namespace_scoped():
         ("events",): ([""], ["create", "patch"]),
     }
 
-    assert not any(doc["kind"] == "ClusterRole" for doc in docs)
-    assert not any(doc["kind"] == "ClusterRoleBinding" for doc in docs)
+
+
+def test_cluster_discovery_permissions_are_read_only_and_minimal():
+    docs = load("manager.yaml")
+    role = find(docs, "ClusterRole", "resilops-controller-discovery")
+    assert {
+        (tuple(rule["apiGroups"]), tuple(rule["resources"])): tuple(rule["verbs"])
+        for rule in role["rules"]
+    } == {
+        (("apiextensions.k8s.io",), ("customresourcedefinitions",)): ("list",),
+        (("",), ("namespaces",)): ("get", "list", "watch"),
+    }
+
+    binding = find(docs, "ClusterRoleBinding", "resilops-controller-discovery")
+    assert binding["roleRef"] == {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "ClusterRole",
+        "name": "resilops-controller-discovery",
+    }
+    assert binding["subjects"] == [
+        {
+            "kind": "ServiceAccount",
+            "name": "resilops-controller",
+            "namespace": "resilops-system",
+        }
+    ]
 
 
 def test_controller_metrics_ingress_is_limited_to_prometheus():

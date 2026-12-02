@@ -58,7 +58,7 @@ kubectl get events -A --field-selector reason=PodStuck
 
 Cooldown timestamps and restart observations are stored in a ConfigMap (`resilops-state` in the controller's namespace), so they survive controller restarts. If the initial ConfigMap read fails, the controller logs the failure and retries on a later pod event without taking action.
 
-The controller runs as a non-root user with a read-only filesystem, no extra Linux capabilities, resource requests and a memory limit, and a liveness probe on `/healthz`. Its service account can watch pods and read ReplicaSets only in `default`, and can patch Deployments only in that namespace. The controller metrics port accepts traffic only from Prometheus in the `monitoring` namespace; the health endpoint is separate.
+The controller runs as a non-root user with a read-only filesystem, no extra Linux capabilities, resource requests and a memory limit, and a liveness probe on `/healthz`. Kopf has read-only cluster discovery permissions for namespaces and CustomResourceDefinitions. Workload permissions remain namespace-scoped: it can watch pods and read ReplicaSets only in `default`, and can patch Deployments only in that namespace. The controller metrics port accepts traffic only from Prometheus in the `monitoring` namespace; the health endpoint is separate.
 
 ## Metrics
 
