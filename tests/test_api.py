@@ -236,10 +236,13 @@ def test_startup_loads_persisted_state(monkeypatch):
         }
     )
     install(monkeypatch, api)
+    config_loads = []
+    monkeypatch.setattr(handlers.config, "load_incluster_config", lambda: config_loads.append(True))
     monkeypatch.setattr(handlers, "start_http_server", lambda port: None)
 
     handlers.start_metrics(logger=FakeLogger())
 
+    assert config_loads == [True]
     assert handlers._state_loaded is True
     assert "deployment-1" in handlers._last_action
 

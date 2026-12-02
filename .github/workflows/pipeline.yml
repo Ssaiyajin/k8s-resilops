@@ -64,15 +64,18 @@ jobs:
 
       - name: Wait for the controller to restart the Deployment
         run: |
-          for i in $(seq 1 150); do
-            if kubectl -n resilops-system logs deployment/resilops-controller | grep -q "restarted Deployment crasher"; then
-              echo "The controller restarted the opted-in Deployment"
+          for i in $(seq 1 120); do
+            if kubectl get deployment crasher -o json \
+              | jq -e '.spec.template.metadata.annotations["resilops.io/restarted-at"] != null' > /dev/null; then
+              echo "The controller patched the opted-in Deployment"
               exit 0
             fi
             echo "attempt $i: no action yet"
             kubectl get pods -l app=crasher --no-headers || true
             sleep 5
           done
+          kubectl get deployment crasher -o yaml
+          kubectl -n resilops-system logs deployment/resilops-controller --tail=100 || true
           echo "The controller never restarted the Deployment"
           exit 1
 

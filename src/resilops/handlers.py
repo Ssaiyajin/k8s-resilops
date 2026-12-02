@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import kopf
-from kubernetes import client
+from kubernetes import client, config
 from kubernetes.client.rest import ApiException
 from prometheus_client import Counter, Gauge, start_http_server
 
@@ -68,6 +68,7 @@ COOLDOWN_OWNERS.set_function(
 
 @kopf.on.startup()
 def start_metrics(logger, **_):
+    config.load_incluster_config()
     start_http_server(int(os.environ.get("RESILOPS_METRICS_PORT", "8000")))
     ensure_state_loaded(logger)
 
