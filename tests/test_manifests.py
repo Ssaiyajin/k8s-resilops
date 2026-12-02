@@ -76,7 +76,7 @@ def test_cluster_discovery_permissions_are_read_only_and_minimal():
         (tuple(rule["apiGroups"]), tuple(rule["resources"])): tuple(rule["verbs"])
         for rule in role["rules"]
     } == {
-        (("apiextensions.k8s.io",), ("customresourcedefinitions",)): ("list",),
+        (("apiextensions.k8s.io",), ("customresourcedefinitions",)): ("list", "watch"),
         (("",), ("namespaces",)): ("get", "list", "watch"),
     }
 
